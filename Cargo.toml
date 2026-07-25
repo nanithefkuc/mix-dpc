@@ -1,0 +1,38 @@
+[package]
+name = "mix-dpc"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+description = "Systematic sliding-window LDPC + HDPC erasure code for latency-aware reliable UDP with HARQ"
+repository = "https://github.com/nanithefkuc/mix-dpc"
+license = "MIT"
+readme = "README.md"
+# Distributed via git only; never intended for crates.io.
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# Unstable access to the internal layers, for benchmarks and experimentation.
+# Not covered by any compatibility promise.
+internals = []
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[dependencies]
+# Pinned by revision, not branch: this crate's wire bytes come out of SCRS's
+# GF(256) kernels, so a floating dependency is a silent format-break risk.
+scrs = { git = "https://github.com/nanithefkuc/scrs", package = "scrs", rev = "379ffe220a0964433911c6eb1cec2f7bffd9d95c" }
+
+[dev-dependencies]
+# Default features pull in plotters + rayon, which we do not use.
+criterion = { version = "0.8", default-features = false, features = [
+    "cargo_bench_support",
+] }
+
+[[bench]]
+name = "codec"
+harness = false
