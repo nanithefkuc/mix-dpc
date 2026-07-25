@@ -210,6 +210,13 @@ against a from-scratch implementation, the Cauchy convention, real repair-symbol
 fingerprints, and the header byte layouts. A change that moves them is a
 format break, not a refactor.
 
+## Acknowledgements
+
+Thank you to:
+- [`catid`](https://github.com/catid)'s [`tonk`](https://github.com/catid/tonk) & [`siamese`](https://github.com/catid/siamese) for the rUDP idea and motivation
+- `RFC 6330` RaptorQ for the LDPC + HDPC idea
+- `RFC 8680`/`RFC 8681` FECFRAME and Sliding Window Random Linear Codes (SW-RLC) for the sliding window idea and performance benchmark
+
 ## License
 
 MIT.
