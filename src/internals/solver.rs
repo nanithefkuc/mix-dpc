@@ -10,12 +10,12 @@
 //! * the exact `deficiency = |unknowns| - rank`: the number of additional
 //!   independent symbols still needed, and which unknowns remain undetermined.
 //!
-//! Coefficient arithmetic uses [`scrs::gf256`]; symbol row operations use the
-//! crate's scalar GF(256) kernels (SIMD deferred).
+//! Coefficient arithmetic uses [`fff::gf8`]; symbol row operations use the
+//! crate's wrappers around `fff`'s runtime-dispatched GF(256) kernels.
 
-use scrs::gf256::GfElem;
+use fff::gf8;
 
-use crate::internals::symbol::{plan, scale_inplace, scale_xor_into_with_plan};
+use crate::internals::symbol::{scale_inplace, scale_xor_into};
 
 /// One equation: `sum(coeff * unknown) = rhs`, over the residual unknowns.
 ///
@@ -52,7 +52,6 @@ pub fn solve(unknowns: &[u64], rows: &[Row<'_>], symbol_len: usize) -> Solution 
     // Dense coefficient matrix `a` (row stride `n_cols`) and symbol RHS matrix
     // `b` (row stride `symbol_len`), both flat so pivot rows can be borrowed
     // with `split_at_mut` instead of cloned.
-    let plan = plan();
     let n_rows = rows.len();
     let mut a = vec![0u8; n_rows * n_cols];
     let mut b = vec![0u8; n_rows * symbol_len];
@@ -83,7 +82,7 @@ pub fn solve(unknowns: &[u64], rows: &[Row<'_>], symbol_len: usize) -> Solution 
 
         let piv = a[pivot_row * n_cols + col];
         if piv != 1 {
-            let inv = GfElem(piv).inv().to_byte();
+            let inv = gf8::Elem(piv).inv().to_raw();
             scale_inplace(&mut a[pivot_row * n_cols..][..n_cols], inv);
             scale_inplace(&mut b[pivot_row * symbol_len..][..symbol_len], inv);
         }
@@ -112,8 +111,8 @@ pub fn solve(unknowns: &[u64], rows: &[Row<'_>], symbol_len: usize) -> Solution 
             if f == 0 {
                 continue;
             }
-            scale_xor_into_with_plan(plan, crow, piv_coeffs, f);
-            scale_xor_into_with_plan(plan, srow, piv_sym, f);
+            scale_xor_into(crow, piv_coeffs, f);
+            scale_xor_into(srow, piv_sym, f);
         }
 
         pivot_of_col[col] = pivot_row;

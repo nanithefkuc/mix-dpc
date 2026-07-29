@@ -36,9 +36,9 @@ on it by git:
 mix-dpc = { git = "https://github.com/nanithefkuc/mix-dpc" }
 ```
 
-Requires Rust 1.87 or newer (edition 2024). The GF(256) kernels come from
-[`scrs`](https://github.com/nanithefkuc/scrs), which is itself a git
-dependency.
+Requires Rust 1.89 or newer (edition 2024). GF(256) scalar arithmetic and
+runtime-dispatched kernels come from
+[`fff`](https://github.com/nanithefkuc/fff), pinned as a git dependency.
 
 ## Example
 
@@ -209,6 +209,13 @@ cargo run --release --example sim_4g
 against a from-scratch implementation, the Cauchy convention, real repair-symbol
 fingerprints, and the header byte layouts. A change that moves them is a
 format break, not a refactor.
+
+## Acknowledgements
+
+Thank you to:
+- [`catid`](https://github.com/catid)'s [`tonk`](https://github.com/catid/tonk) & [`siamese`](https://github.com/catid/siamese) for the rUDP idea and motivation
+- `RFC 6330` RaptorQ for the LDPC + HDPC idea
+- `RFC 8680`/`RFC 8681` FECFRAME and Sliding Window Random Linear Codes (SW-RLC) for the sliding window idea and performance benchmark
 
 ## License
 

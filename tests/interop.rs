@@ -1,4 +1,4 @@
-//! Wire-format regression guard for the `scrs` dependency.
+//! Wire-format regression guard for the `fff` dependency.
 //!
 //! Mix-DPC's encoder output is a wire format: both peers must agree on GF(256)
 //! arithmetic and on the Cauchy coefficient block. A dependency change that
@@ -6,17 +6,15 @@
 //! index convention — would keep every other test in this suite green while
 //! silently changing the bytes on the wire.
 //!
-//! So this checks the primitives against an independent implementation and
-//! pins fingerprints of real encoder output. The fingerprints were taken on
-//! `scrs` rev `96353e7` (pre-`public-api`, scalar kernels) and must not move.
+//! This checks the primitives against an independent implementation and pins
+//! fingerprints of real encoder output. The fingerprints must not move.
 
+use fff::gf8;
 use mix_dpc::codec::{Config, Encoder};
 use mix_dpc::rng::SplitMix64;
-use scrs::cauchy::cauchy_coeff;
-use scrs::gf256::GfElem;
 
 /// GF(256) multiply from first principles: Russian-peasant reduction by the
-/// Rijndael polynomial 0x11B. Independent of anything `scrs` does.
+/// Rijndael polynomial 0x11B. Independent of anything `fff` does.
 fn ref_mul(mut a: u8, mut b: u8) -> u8 {
     let mut p = 0u8;
     for _ in 0..8 {
@@ -47,7 +45,7 @@ fn gf256_is_the_rijndael_field() {
     for a in 0..=255u8 {
         for b in 0..=255u8 {
             assert_eq!(
-                GfElem(a).mul(GfElem(b)).to_byte(),
+                gf8::Elem(a).mul(gf8::Elem(b)).to_raw(),
                 ref_mul(a, b),
                 "mul({a},{b}) disagrees with the 0x11B field"
             );
@@ -55,12 +53,12 @@ fn gf256_is_the_rijndael_field() {
     }
     for a in 1..=255u8 {
         assert_eq!(
-            GfElem(a).mul(GfElem(a).inv()).to_byte(),
+            gf8::Elem(a).mul(gf8::Elem(a).inv()).to_raw(),
             1,
             "inv({a}) is not a field inverse"
         );
     }
-    assert_eq!(GfElem(0).inv().to_byte(), 0, "inv(0) must stay 0");
+    assert_eq!(gf8::Elem(0).inv().to_raw(), 0, "inv(0) must stay 0");
 }
 
 /// The HDPC layer's coefficient convention is `1/(x+y)` with `X = {0..gen_k}`,
@@ -72,12 +70,12 @@ fn cauchy_block_is_one_over_x_plus_y() {
         for m in [4usize, 16] {
             for local in 0..gen_k {
                 for r in 0..m {
-                    let c = cauchy_coeff(GfElem(local as u8), GfElem((gen_k + r) as u8)).to_byte();
                     let sum = local as u8 ^ (gen_k + r) as u8;
+                    let c = gf8::Elem(sum).inv().to_raw();
                     assert_eq!(
-                        c,
-                        GfElem(sum).inv().to_byte(),
-                        "cauchy_coeff is not 1/(x+y) at gen_k={gen_k} local={local} r={r}"
+                        ref_mul(c, sum),
+                        1,
+                        "Cauchy coefficient is not 1/(x+y) at gen_k={gen_k} local={local} r={r}"
                     );
                     fnv(&[c], &mut hash);
                 }

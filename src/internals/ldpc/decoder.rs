@@ -10,9 +10,8 @@
 use super::{MAX_DC, RepairHeader};
 use crate::error::ConfigError;
 use crate::internals::ring::Ring;
-use crate::internals::symbol::{plan, xor_into_with_plan};
+use crate::internals::symbol::xor_into;
 use crate::rng::{distinct_offsets, neighbor_seed};
-use scrs::simd::KernelPlan;
 
 /// A received repair reduced against currently-known neighbors.
 ///
@@ -56,8 +55,6 @@ pub struct LdpcDecoder {
     /// Retired index lists (repair unknown-sets and adjacency), reused so a
     /// steady-state repair ingest allocates nothing.
     key_pool: Vec<Vec<u64>>,
-    /// SIMD backend, resolved once instead of per XOR.
-    plan: KernelPlan,
 }
 
 impl LdpcDecoder {
@@ -82,7 +79,6 @@ impl LdpcDecoder {
             pool: Vec::new(),
             pool_cap: (262_144 / symbol_len).clamp(8, 256),
             key_pool: Vec::new(),
-            plan: plan(),
         })
     }
 
@@ -210,7 +206,7 @@ impl LdpcDecoder {
         for &off in &offsets[..eff] {
             let abs = header.window_base + off as u64;
             match self.get(abs) {
-                Some(value) => xor_into_with_plan(self.plan, &mut reduced, value),
+                Some(value) => xor_into(&mut reduced, value),
                 None => unknown.push(abs),
             }
         }
@@ -315,7 +311,6 @@ impl LdpcDecoder {
     /// waiting on it. Enqueues repairs that drop to a single unknown. Does not
     /// itself drive the peel loop.
     fn apply_known(&mut self, index: u64, value: Vec<u8>) {
-        let plan = self.plan;
         if self.is_known(index) {
             self.recycle(value);
             return;
@@ -331,7 +326,7 @@ impl LdpcDecoder {
                 }
                 if let Some(pos) = rep.unknown.iter().position(|&x| x == index) {
                     rep.unknown.swap_remove(pos);
-                    xor_into_with_plan(plan, &mut rep.reduced, &value);
+                    xor_into(&mut rep.reduced, &value);
                     match rep.unknown.len() {
                         1 => self.queue.push(key),
                         0 => self.unresolved -= 1,
