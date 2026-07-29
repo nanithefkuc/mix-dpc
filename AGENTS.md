@@ -12,9 +12,9 @@ latency-aware reliable UDP with HARQ.
   Repair symbols are XORs of a small set of source symbols in a sliding window;
   recovery is an XOR-only peeling decoder. Handles the cheap bulk of recovery.
 - **HDPC layer** (`src/internals/hdpc.rs`) — local MDS Cauchy parity over
-  GF(256), with coefficients from
-  [`scrs`](https://github.com/nanithefkuc/scrs)`::cauchy`. Received repairs are
-  kept as dense equations and merged with the stalled LDPC rows into one
+  GF(256), with scalar arithmetic and payload kernels from
+  [`fff`](https://github.com/nanithefkuc/fff). Received repairs are kept as
+  dense equations and merged with the stalled LDPC rows into one
   residual solve (`src/internals/solver.rs`), giving the exact combined
   deficiency `|missing| − rank`, per-symbol partial recovery, and
   cross-generation resolution.
@@ -35,8 +35,8 @@ link: bursty loss, ~30–100 ms RTT with jitter.
   seeded by the repair index**. Encoder and decoder MUST produce identical sets.
 - The code is **systematic**. Never re-derive a received source symbol.
 - Steady-state encode/decode is **zero-alloc**: caller-owned scratch and ring
-  buffers, mirroring the SCRS `*_with` convention. This is tested, not assumed —
-  `tests/zero_alloc.rs` counts allocations with a global allocator.
+  buffers are reused. This is tested, not assumed — `tests/zero_alloc.rs`
+  counts allocations with a global allocator.
 - HDPC generations are Cauchy over GF(256) with the index assignment
   `X = {0..gen_k-1}`, `Y = {gen_k..gen_k+m-1}`; this requires `gen_k + m <= 256`.
 
@@ -55,19 +55,17 @@ Moving either is a format break, not a refactor. `tests/interop.rs` builds its
 geometry from an inline literal that is frozen with its fingerprints; do not
 retune it.
 
-## SCRS dependency
+## FFF dependency
 
-Git dependency on crate `scrs`. Mix-DPC uses only public primitives:
-`gf256::GfElem` (mul/inv/tables), `cauchy::cauchy_coeff` (the MDS coefficient
-`1/(x+y)`), and the `simd` payload kernels. Mix-DPC computes HDPC repairs and
-the residual solve itself.
+Git dependency on crate `fff`. Mix-DPC uses `gf8::Elem` for scalar
+multiplication and inversion, and `ops` for runtime-dispatched payload kernels.
+Mix-DPC constructs the Cauchy coefficient `1/(x+y)`, HDPC repairs, and the
+residual solve itself.
 
-**The GF(256) kernels are SCRS's.** `internals::symbol::{xor_into,
-scale_xor_into}` wrap `scrs::simd::{xor_bytes, xor_scaled_bytes_coeff}`, and
-`HdpcEncoder` folds a source into a generation's repairs with
-`scrs::simd::xor_scaled_bytes_rows`. The backend (GFNI / AVX2 / SSSE3 / NEON /
-scalar) is detected once per process by `scrs::simd::kernel_plan`; hot loops
-hoist it and call the `*_with_plan` entry points.
+**The GF(256) kernels are FFF's.** `internals::symbol` wraps
+`fff::ops::{add_assign, mul_add, mul_assign, mul_add_scatter}`. The backend
+(AVX-512 / GFNI / AVX2 / SSSE3 / NEON / Wasm SIMD / scalar) is detected and
+cached once per process by `fff`.
 
 **Do not write `unsafe` SIMD in this crate.** There is one implementation to
 audit and it is upstream. The crate root carries `#![forbid(unsafe_code)]`.
@@ -91,12 +89,12 @@ When adding to the public surface:
 
 ## Code conventions
 
-- Rust edition 2024, `std` (SCRS requires it).
+- Rust 1.89 or newer, edition 2024, `std`.
 - Errors via `Result` and `ConfigError`. No `unwrap`/`expect` on fallible
   operations in library paths. `try_into` on fixed-size slices is infallible and
   allowed on hot paths.
 - GF(256) symbol arithmetic goes through `internals::symbol`, which wraps the
-  SCRS kernels. Never hand-roll a field loop.
+  FFF kernels. Never hand-roll a field loop.
 - No allocation in encode/decode steady state.
 - `mod.rs` and `lib.rs` hold declarations only — module docs, `mod`, `pub use`,
   and plain type declarations. No function bodies, no `impl` blocks.
@@ -120,7 +118,7 @@ src/
     ldpc/        windowed sparse LT: encoder, source window, peeling decoder
     ring.rs      dense index-keyed window storage (Ring, IndexSet)
     solver.rs    mixed GF(256) residual solve (RREF over symbols)
-    symbol.rs    symbol XOR / GF(256) AXPY over the SCRS SIMD kernels
+    symbol.rs    symbol XOR / GF(256) AXPY over the FFF SIMD kernels
 examples/
   sim_4g.rs      Gilbert-Elliott 4G simulation + geometry/overhead studies
 benches/

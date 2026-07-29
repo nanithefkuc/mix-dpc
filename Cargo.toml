@@ -2,7 +2,7 @@
 name = "mix-dpc"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.87"
+rust-version = "1.89"
 description = "Systematic sliding-window LDPC + HDPC erasure code for latency-aware reliable UDP with HARQ"
 repository = "https://github.com/nanithefkuc/mix-dpc"
 license = "MIT"
@@ -23,9 +23,9 @@ lto = "fat"
 codegen-units = 1
 
 [dependencies]
-# Pinned by revision, not branch: this crate's wire bytes come out of SCRS's
-# GF(256) kernels, so a floating dependency is a silent format-break risk.
-scrs = { git = "https://github.com/nanithefkuc/scrs", package = "scrs", rev = "379ffe220a0964433911c6eb1cec2f7bffd9d95c" }
+# Pinned by revision, not branch: this crate's wire bytes come out of fff's
+# GF(256) arithmetic and kernels, so a floating dependency is a format-break risk.
+fff = { git = "https://github.com/nanithefkuc/fff", rev = "0077ef4463310653d5f18c17a9a5f12b734d04a8" }
 
 [dev-dependencies]
 # Default features pull in plotters + rayon, which we do not use.

@@ -12,13 +12,10 @@
 
 use std::collections::HashMap;
 
-use scrs::cauchy::cauchy_coeff;
-use scrs::gf256::GfElem;
+use fff::gf8;
 
 use crate::error::ConfigError;
-use scrs::simd::xor_scaled_bytes_rows;
-
-use crate::internals::symbol::{plan, scale_xor_into_with_plan};
+use crate::internals::symbol::{scale_xor_into, scale_xor_rows};
 
 /// Maps source indices onto generations. Generation `g` covers
 /// `[g*stride, g*stride + gen_k)`; `stride < gen_k` overlaps generations.
@@ -62,18 +59,18 @@ impl GenLayout {
 /// (`0..m`). MDS by construction for `gen_k + m <= 256`.
 #[inline]
 pub(crate) fn hdpc_coeff(gen_k: usize, local: usize, r: usize) -> u8 {
-    cauchy_coeff(GfElem(local as u8), GfElem((gen_k + r) as u8)).to_byte()
+    gf8::Elem((local as u8) ^ (gen_k + r) as u8).inv().to_raw()
 }
 
 /// The full `gen_k x m` Cauchy coefficient block, row-major by `local`.
 ///
-/// Held as `GfElem` so a source's whole coefficient row can be handed to the
-/// SCRS row kernel without a per-symbol conversion.
-fn coeff_block(gen_k: usize, m: usize) -> Vec<GfElem> {
+/// Held as `gf8::Elem` so a source's whole coefficient row can be handed to
+/// `fff`'s scatter kernel without per-symbol conversion.
+fn coeff_block(gen_k: usize, m: usize) -> Vec<gf8::Elem> {
     let mut t = Vec::with_capacity(gen_k * m);
     for local in 0..gen_k {
         for r in 0..m {
-            t.push(GfElem(hdpc_coeff(gen_k, local, r)));
+            t.push(gf8::Elem(hdpc_coeff(gen_k, local, r)));
         }
     }
     t
@@ -130,7 +127,7 @@ pub struct HdpcEncoder {
     /// `[(s*m + r) * symbol_len ..][..symbol_len]`.
     repairs: Vec<u8>,
     /// `gen_k * m` Cauchy coefficients, `coeffs[local * m + r]`.
-    coeffs: Vec<GfElem>,
+    coeffs: Vec<gf8::Elem>,
     slots: Vec<GenSlot>,
     completed: Vec<u64>,
 }
@@ -221,7 +218,7 @@ impl HdpcEncoder {
             // updates four destinations at a time on GFNI hosts.
             let base = s * m * sl;
             let crow = &coeffs[local * m..local * m + m];
-            xor_scaled_bytes_rows(&mut repairs[base..base + m * sl], sl, crow, data);
+            scale_xor_rows(&mut repairs[base..base + m * sl], sl, crow, data);
             slots[s].fed += 1;
             if slots[s].fed == gen_k {
                 completed.push(g);
@@ -289,7 +286,7 @@ pub struct HdpcRow<'a> {
     /// RHS reduced against every currently-known source of the generation.
     pub rhs: &'a [u8],
     row: &'a StoredRow,
-    coeffs: &'a [GfElem],
+    coeffs: &'a [gf8::Elem],
     gen_k: usize,
     m: usize,
 }
@@ -304,7 +301,7 @@ impl HdpcRow<'_> {
             }
             Some((
                 self.base + local as u64,
-                self.coeffs[local * self.m + self.r].to_byte(),
+                self.coeffs[local * self.m + self.r].to_raw(),
             ))
         })
     }
@@ -322,7 +319,7 @@ pub struct HdpcRowStore {
     gen_k: usize,
     m: usize,
     /// `gen_k * m` Cauchy coefficients, `coeffs[local * m + r]`.
-    coeffs: Vec<GfElem>,
+    coeffs: Vec<gf8::Elem>,
     rows: HashMap<(u64, usize), StoredRow>,
 }
 
@@ -373,7 +370,6 @@ impl HdpcRowStore {
     pub fn reduce<'a>(&mut self, lo: u64, hi: u64, known: impl Fn(u64) -> Option<&'a [u8]>) {
         let (gen_k, m) = (self.gen_k, self.m);
         let (layout, coeffs) = (self.layout, &self.coeffs);
-        let plan = plan();
         for (&(gen_id, r), row) in self.rows.iter_mut() {
             if row.remaining == 0 {
                 continue;
@@ -386,13 +382,13 @@ impl HdpcRowStore {
                 if row.is_folded(local) {
                     continue;
                 }
-                let c = coeffs[local * m + r].to_byte();
+                let c = coeffs[local * m + r].to_raw();
                 if c == 0 {
                     row.mark(local); // contributes nothing, ever
                     continue;
                 }
                 if let Some(v) = known(base + local as u64) {
-                    scale_xor_into_with_plan(plan, &mut row.rhs, v, c);
+                    scale_xor_into(&mut row.rhs, v, c);
                     row.mark(local);
                 }
             }

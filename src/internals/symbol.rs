@@ -7,25 +7,12 @@
 //! still XOR ([`xor_into`]); [`scale_xor_into`] and [`scale_inplace`] provide
 //! scalar multiplication.
 //!
-//! The kernels are [`scrs::simd`]'s: one process-wide backend detection
-//! (GFNI / AVX2 / SSSE3 / NEON, scalar fallback) shared with SCRS rather than a
-//! second `unsafe` SIMD implementation in this crate. Callers on a hot loop
-//! resolve the backend once with [`plan`] and use the `*_with_plan` entry
-//! points.
+//! The kernels are [`fff::ops`]'s safe, runtime-dispatched implementations
+//! (AVX-512 / GFNI / AVX2 / SSSE3 / NEON / Wasm SIMD, scalar fallback).
+//! Backend selection is cached process-wide by `fff`; this crate does not carry
+//! a second `unsafe` SIMD implementation.
 
-use scrs::gf256::GfElem;
-use scrs::simd::{
-    KernelPlan, kernel_plan, scale_table, xor_bytes_with_plan, xor_scaled_bytes_coeff_with_plan,
-};
-
-/// The process-wide SIMD backend, resolved once.
-///
-/// Hoist this out of a loop and pass it to the `*_with_plan` kernels to skip a
-/// plan load per term.
-#[inline]
-pub fn plan() -> KernelPlan {
-    kernel_plan()
-}
+use fff::{Gf8, gf8, ops};
 
 /// XOR `src` into `dst` in place: `dst ^= src`.
 ///
@@ -33,51 +20,30 @@ pub fn plan() -> KernelPlan {
 #[inline]
 pub fn xor_into(dst: &mut [u8], src: &[u8]) {
     debug_assert_eq!(dst.len(), src.len(), "xor_into: length mismatch");
-    xor_bytes_with_plan(kernel_plan(), dst, src);
-}
-
-/// [`xor_into`] with an already-resolved backend.
-#[inline]
-pub fn xor_into_with_plan(plan: KernelPlan, dst: &mut [u8], src: &[u8]) {
-    debug_assert_eq!(dst.len(), src.len(), "xor_into: length mismatch");
-    xor_bytes_with_plan(plan, dst, src);
+    ops::add_assign::<Gf8>(dst, src);
 }
 
 /// `dst ^= c * src` over GF(256) (scaled add-into). Equal lengths.
-/// Unused inside the crate: the hot paths hoist the backend and call
-/// [`scale_xor_into_with_plan`] directly.
-#[cfg_attr(not(feature = "internals"), allow(dead_code))]
 #[inline]
 pub fn scale_xor_into(dst: &mut [u8], src: &[u8], c: u8) {
-    scale_xor_into_with_plan(kernel_plan(), dst, src, c);
+    debug_assert_eq!(dst.len(), src.len(), "scale_xor_into: length mismatch");
+    ops::mul_add::<Gf8>(dst, gf8::Elem(c), src);
 }
 
-/// [`scale_xor_into`] with an already-resolved backend.
+/// Fan one source into contiguous GF(256) rows:
+/// `rows[r] ^= coeffs[r] * src`.
 #[inline]
-pub fn scale_xor_into_with_plan(plan: KernelPlan, dst: &mut [u8], src: &[u8], c: u8) {
-    debug_assert_eq!(dst.len(), src.len(), "scale_xor_into: length mismatch");
-    xor_scaled_bytes_coeff_with_plan(plan, dst, GfElem(c), src);
+pub fn scale_xor_rows(rows: &mut [u8], row_len: usize, coeffs: &[gf8::Elem], src: &[u8]) {
+    ops::mul_add_scatter::<Gf8>(rows, row_len, coeffs, src);
 }
 
 /// `buf = c * buf` over GF(256) (scale in place).
 ///
-/// In-place scaling has no SIMD kernel (the AXPY kernels would alias `dst` and
-/// `src`), and it is off the hot path — one call per solver pivot. It uses the
-/// same shared nibble tables the kernels do, so no separate product table is
-/// carried for it.
+/// The dispatched kernel handles the in-place operation without aliasing a
+/// separate source buffer.
 #[inline]
 pub fn scale_inplace(buf: &mut [u8], c: u8) {
-    if c == 1 {
-        return;
-    }
-    if c == 0 {
-        buf.fill(0);
-        return;
-    }
-    let t = scale_table(GfElem(c));
-    for b in buf.iter_mut() {
-        *b = t.lo[(*b & 0x0f) as usize] ^ t.hi[(*b >> 4) as usize];
-    }
+    ops::mul_assign::<Gf8>(buf, gf8::Elem(c));
 }
 
 #[cfg(test)]
@@ -85,7 +51,7 @@ mod tests {
     use super::*;
 
     /// GF(256) multiply from first principles (Rijndael, 0x11B), independent of
-    /// both `scrs` and the kernels under test.
+    /// both `fff` and the kernels under test.
     fn ref_mul(mut a: u8, mut b: u8) -> u8 {
         let mut p = 0u8;
         for _ in 0..8 {

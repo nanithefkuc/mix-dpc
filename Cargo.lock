@@ -158,6 +158,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e5e8f6c15a24b9a3ee5efec809ccd006d3b30e8b3bb63c39af737c7f87daa1d"
 
 [[package]]
+name = "fff"
+version = "0.1.1"
+source = "git+https://github.com/nanithefkuc/fff?rev=0077ef4463310653d5f18c17a9a5f12b734d04a8#0077ef4463310653d5f18c17a9a5f12b734d04a8"
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -206,7 +211,7 @@ name = "mix-dpc"
 version = "0.1.0"
 dependencies = [
  "criterion",
- "scrs",
+ "fff",
 ]
 
 [[package]]
@@ -289,11 +294,6 @@ checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
 ]
-
-[[package]]
-name = "scrs"
-version = "0.2.0"
-source = "git+https://github.com/nanithefkuc/scrs?rev=379ffe220a0964433911c6eb1cec2f7bffd9d95c#379ffe220a0964433911c6eb1cec2f7bffd9d95c"
 
 [[package]]
 name = "serde"

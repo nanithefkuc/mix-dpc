@@ -36,9 +36,9 @@ on it by git:
 mix-dpc = { git = "https://github.com/nanithefkuc/mix-dpc" }
 ```
 
-Requires Rust 1.87 or newer (edition 2024). The GF(256) kernels come from
-[`scrs`](https://github.com/nanithefkuc/scrs), which is itself a git
-dependency.
+Requires Rust 1.89 or newer (edition 2024). GF(256) scalar arithmetic and
+runtime-dispatched kernels come from
+[`fff`](https://github.com/nanithefkuc/fff), pinned as a git dependency.
 
 ## Example
 
