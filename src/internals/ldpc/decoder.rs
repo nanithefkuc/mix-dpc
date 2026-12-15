@@ -1,373 +1,652 @@
-//! XOR-only peeling decoder for the LDPC layer.
+//! Bounded streaming XOR peeling decoder for the sparse LDPC layer.
 //!
-//! State is keyed by absolute source/repair index so that retirement can reclaim
-//! it as the window slides (see [`LdpcDecoder::retire_below`]). Those indices are
-//! dense, so the state lives in [`Ring`]s — one slot per live index — rather than
-//! hash maps: a lookup is a subtraction, retirement is a front drain, and
-//! symbol buffers are recycled through a free pool instead of reallocated per
-//! symbol. The public contract is unchanged; nothing is evicted implicitly.
+//! Wraps [`fgraph::peel::Peeler`] over `(Bits, Unit)` payloads with explicit
+//! wire-record duplicate/retirement tracking, monotone base-based check
+//! retirement, all-known fast-path validation, and strict logical/physical
+//! span bounds via [`ReceiverLimits`].
+
+use alloc::collections::VecDeque;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::num::NonZeroUsize;
+
+use fgf::ops::bits::xor_assign;
+use fgraph::degree::Constant;
+use fgraph::generate::{NeighborBuf, NeighborGen, WindowedUniform};
+use fgraph::peel::{Peeler, PoolConfig, VariableSet, VariableState};
+use fgraph::residual::{ResidualScratch, ResidualView};
+use fgraph::weight::{Bits, Payload, Unit};
+use fgraph::{CheckId, GraphError, VarId};
+use gfm::hybrid::Solution;
 
 use super::{MAX_DC, RepairHeader};
-use crate::error::ConfigError;
-use crate::internals::ring::Ring;
-use crate::internals::symbol::xor_into;
-use crate::rng::{distinct_offsets, neighbor_seed};
+use crate::codec::ReceiverLimits;
+use crate::error::{ConfigError, IngestError, IngestOutcome};
+use crate::internals::symbol::Gf8;
 
-/// A received repair reduced against currently-known neighbors.
-///
-/// Invariant: `reduced == XOR of the true values of every index in `unknown``.
-/// When `unknown.len() == 1`, that lone source equals `reduced` and can be
-/// peeled.
-struct PendingRepair {
-    reduced: Vec<u8>,
-    unknown: Vec<u64>,
-    resolved: bool,
-    /// Oldest source index this repair covers; used by retirement.
+/// Domain-separation constant mixed into a repair index before seeding
+/// `SplitMix64` for neighbor selection, matching the encoder wire contract.
+const NEIGHBOR_DOMAIN: u64 = 0xA5A5_5A5A_C3C3_3C3C;
+
+/// Highest source variable index representable in 64-bit word-aligned bitmaps.
+const MAX_REPRESENTABLE_VAR_INDEX: u64 = u64::MAX - 64;
+
+/// Default symbol-pool sizing constants matching `fgraph::peel::PoolConfig`.
+const DEFAULT_POOL_BYTES: usize = 262_144;
+const MIN_DEFAULT_POOL_ENTRIES: usize = 8;
+const MAX_DEFAULT_POOL_ENTRIES: usize = 256;
+
+/// Wire-level identity and window base of an admitted LDPC repair packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WireRecord {
+    repair_index: u64,
     window_base: u64,
 }
 
-/// Peeling decoder for the sparse LDPC layer.
+/// Physical local check entry submitted to [`Peeler`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LocalCheckRecord {
+    local_id: u64,
+    window_base: u64,
+    retired: bool,
+}
+
+/// Streaming XOR peeling decoder for the sparse LDPC layer.
+#[derive(Debug)]
 pub struct LdpcDecoder {
+    peeler: Peeler<Bits, Unit>,
+    pool_config: PoolConfig,
     symbol_len: usize,
+    window: usize,
     dc: usize,
-    /// Known source symbols (received or peeled), by absolute index.
-    known: Ring<Option<Vec<u8>>>,
-    /// Number of occupied slots in `known`.
-    known_count: usize,
-    /// Pending repairs, by their (unique, monotonic) repair index.
-    repairs: Ring<Option<PendingRepair>>,
-    /// Number of occupied slots in `repairs`.
-    repair_count: usize,
-    /// Reverse adjacency: source index -> repair keys still listing it unknown.
-    waiting: Ring<Vec<u64>>,
-    /// Repair keys that have reached exactly one unknown neighbor.
-    queue: Vec<u64>,
-    /// Indices newly recovered by peeling since the last drain (cross-feed).
-    recovered: Vec<u64>,
-    /// Number of repairs with `!resolved && !unknown.is_empty()`.
-    unresolved: usize,
-    /// Retired symbol buffers, reused by the next arrival.
-    pool: Vec<Vec<u8>>,
-    /// Cap on pooled buffers, ~256 KiB worth. Without it, a caller that donates
-    /// buffers (`push_source_owned`) never draws from the pool, so retirement
-    /// would grow it without bound.
+    limits: ReceiverLimits,
+    low: u64,
+    high: u64,
+    wire_records: Vec<WireRecord>,
+    local_checks: VecDeque<LocalCheckRecord>,
+    next_local_check: u64,
+    live_check_count: usize,
+    neighbor_buf: NeighborBuf<Unit>,
+    scratch_sym: Vec<u8>,
+    spare_pool: Vec<Vec<u8>>,
     pool_cap: usize,
-    /// Retired index lists (repair unknown-sets and adjacency), reused so a
-    /// steady-state repair ingest allocates nothing.
-    key_pool: Vec<Vec<u64>>,
 }
 
 impl LdpcDecoder {
-    pub fn new(symbol_len: usize, dc: usize) -> Result<Self, ConfigError> {
+    /// Build a bounded sparse LDPC peeling decoder for `(symbol_len, window, dc)`
+    /// under explicit `limits`.
+    pub fn new(
+        symbol_len: usize,
+        window: usize,
+        dc: usize,
+        limits: ReceiverLimits,
+    ) -> Result<Self, ConfigError> {
         if symbol_len == 0 {
             return Err(ConfigError::ZeroSymbolLen);
+        }
+        if window == 0 {
+            return Err(ConfigError::ZeroWindowWidth);
         }
         if dc == 0 || dc > MAX_DC {
             return Err(ConfigError::CheckDegreeOutOfRange { dc, max: MAX_DC });
         }
+        let aligned_vars = limits.validate()?;
+        let var_span = NonZeroUsize::new(aligned_vars).ok_or(ConfigError::ZeroLiveLimit {
+            field: "max_live_vars",
+        })?;
+        let pending_span =
+            NonZeroUsize::new(limits.max_pending_checks).ok_or(ConfigError::ZeroLiveLimit {
+                field: "max_pending_checks",
+            })?;
+
+        let mut pool_config = PoolConfig::new(var_span, pending_span);
+        if let Some(cap) = limits.pool_capacity {
+            pool_config = pool_config.with_pool_capacity(cap);
+        }
+        let pool_cap = limits.pool_capacity.unwrap_or_else(|| {
+            (DEFAULT_POOL_BYTES / symbol_len)
+                .clamp(MIN_DEFAULT_POOL_ENTRIES, MAX_DEFAULT_POOL_ENTRIES)
+        });
+
+        let peeler =
+            Peeler::<Bits, Unit>::new(symbol_len, pool_config).map_err(|err| match err {
+                GraphError::ZeroSymbolLen | GraphError::SymbolAlignment { .. } => {
+                    ConfigError::ZeroSymbolLen
+                }
+                _ => ConfigError::LimitNotRepresentable {
+                    field: "max_live_vars",
+                    value: aligned_vars,
+                },
+            })?;
+
         Ok(Self {
+            peeler,
+            pool_config,
             symbol_len,
+            window,
             dc,
-            known: Ring::new(),
-            known_count: 0,
-            repairs: Ring::new(),
-            repair_count: 0,
-            waiting: Ring::new(),
-            queue: Vec::new(),
-            recovered: Vec::new(),
-            unresolved: 0,
-            pool: Vec::new(),
-            pool_cap: (262_144 / symbol_len).clamp(8, 256),
-            key_pool: Vec::new(),
+            limits,
+            low: 0,
+            high: 0,
+            wire_records: Vec::new(),
+            local_checks: VecDeque::new(),
+            next_local_check: 0,
+            live_check_count: 0,
+            neighbor_buf: NeighborBuf::with_capacity(dc),
+            scratch_sym: vec![0u8; symbol_len],
+            spare_pool: Vec::new(),
+            pool_cap,
         })
     }
 
-    /// Take a spare index list, or make one.
-    #[inline]
-    fn take_keys(&mut self) -> Vec<u64> {
-        let mut v = self.key_pool.pop().unwrap_or_default();
-        v.clear();
-        v
+    /// Reset all decoded state and horizons back to zero while preserving
+    /// validated configuration, limits, and reusable scratch capacity.
+    pub fn reset(&mut self) {
+        let Ok(peeler) = Peeler::<Bits, Unit>::new(self.symbol_len, self.pool_config) else {
+            unreachable!("validated symbol_len is non-zero and 1-byte aligned for Bits");
+        };
+        self.peeler = peeler;
+        self.low = 0;
+        self.high = 0;
+        self.wire_records.clear();
+        self.local_checks.clear();
+        self.next_local_check = 0;
+        self.live_check_count = 0;
+        self.neighbor_buf.clear();
+        self.spare_pool.clear();
     }
 
-    /// Return an index list for reuse, bounded by the same cap as the buffers.
+    /// Number of non-retired LDPC check rows held in the underlying peeler.
     #[inline]
-    fn recycle_keys(&mut self, mut keys: Vec<u64>) {
-        if keys.capacity() > 0 && self.key_pool.len() < self.pool_cap {
-            keys.clear();
-            self.key_pool.push(keys);
-        }
+    #[must_use]
+    pub fn pending_repairs(&self) -> usize {
+        self.live_check_count
     }
 
-    /// Return a spare symbol buffer to the pool, or drop it if the pool is full.
+    /// Number of source symbols currently held (received or recovered).
     #[inline]
-    fn recycle(&mut self, buf: Vec<u8>) {
-        if self.pool.len() < self.pool_cap {
-            self.pool.push(buf);
+    #[must_use]
+    pub fn known_count(&self) -> usize {
+        self.peeler.known_count()
+    }
+
+    /// Whether source symbol `index` is currently known.
+    #[inline]
+    #[must_use]
+    pub fn is_known(&self, index: u64) -> bool {
+        matches!(
+            self.peeler.variable_state(VarId::new(index)),
+            VariableState::Known(_)
+        )
+    }
+
+    /// Borrow source symbol `index`, if currently known.
+    #[inline]
+    #[must_use]
+    pub fn get(&self, index: u64) -> Option<&[u8]> {
+        match self.peeler.variable_state(VarId::new(index)) {
+            VariableState::Known(value) => Some(value),
+            VariableState::Unknown | VariableState::Retired => None,
         }
     }
 
     /// Take a recycled symbol buffer, if one is available.
-    ///
-    /// A transport receiving into caller-owned buffers pairs this with
-    /// [`push_source_owned`](Self::push_source_owned) for a loop that neither
-    /// copies nor allocates in steady state.
     #[inline]
     pub fn take_recycled(&mut self) -> Option<Vec<u8>> {
-        self.pool.pop()
+        self.spare_pool
+            .pop()
+            .or_else(|| self.peeler.take_recycled())
     }
 
+    /// Drain source indices recovered by peeling since the last drain into `out`.
     #[inline]
-    pub fn is_known(&self, index: u64) -> bool {
-        matches!(self.known.get(index), Some(Some(_)))
-    }
-
-    #[inline]
-    pub fn get(&self, index: u64) -> Option<&[u8]> {
-        self.known.get(index)?.as_deref()
-    }
-
-    /// Number of source symbols currently known (received or recovered).
-    #[inline]
-    pub fn known_count(&self) -> usize {
-        self.known_count
-    }
-
-    /// Number of repair symbols currently retained (diagnostics / tests).
-    #[inline]
-    pub fn pending_repairs(&self) -> usize {
-        self.repair_count
-    }
-
-    /// Move the indices peeling has recovered since the last drain into `out`,
-    /// retaining this decoder's buffer capacity.
     pub fn drain_recovered_into(&mut self, out: &mut Vec<u64>) {
-        out.append(&mut self.recovered);
+        out.extend(self.peeler.drain_recovered().map(VarId::get));
     }
 
-    /// Iterate unresolved repair equations as `(unknown source indices, reduced
-    /// value)`. These feed the mixed residual solver with GF(2) rows.
-    pub fn unresolved_equations(&self) -> impl Iterator<Item = (&[u64], &[u8])> {
-        self.repairs
-            .iter()
-            .filter_map(|(_, slot)| slot.as_ref())
-            .filter(|r| !r.resolved && !r.unknown.is_empty())
-            .map(|r| (r.unknown.as_slice(), r.reduced.as_slice()))
-    }
-
-    /// Whether any repair still has unresolved unknown neighbors.
+    /// Number of stalled check rows with non-empty unknown support.
+    #[cfg_attr(not(feature = "internals"), allow(dead_code))]
     #[inline]
+    #[must_use]
+    pub fn unresolved_count(&self) -> usize {
+        self.peeler.unresolved_count()
+    }
+
+    /// Whether peeling is stalled on at least one unresolved check row.
+    #[inline]
+    #[must_use]
     pub fn has_unresolved(&self) -> bool {
-        self.unresolved > 0
+        self.peeler.has_stalled()
     }
 
-    /// Ingest a received source symbol at absolute `index`.
-    pub fn push_source(&mut self, index: u64, data: &[u8]) {
-        debug_assert_eq!(data.len(), self.symbol_len, "push_source: length mismatch");
-        if self.is_known(index) {
-            return;
-        }
-        let mut buf = self.pool.pop().unwrap_or_default();
-        buf.clear();
-        buf.extend_from_slice(data);
-        self.apply_known(index, buf);
-        self.drive_peel();
+    /// Snapshot all currently stalled rows into `scratch` indexed over `unknowns`.
+    #[inline]
+    pub fn residual_into<'a>(
+        &'a self,
+        scratch: &'a mut ResidualScratch<Unit>,
+        unknowns: &VariableSet,
+    ) -> Result<ResidualView<'a, Bits, Unit>, GraphError> {
+        self.peeler.residual_into(scratch, unknowns)
     }
 
-    /// Ingest a source symbol whose buffer the caller already owns (residual
-    /// solve output), avoiding a copy.
-    pub fn push_source_owned(&mut self, index: u64, data: Vec<u8>) {
-        debug_assert_eq!(data.len(), self.symbol_len, "push_source: length mismatch");
-        if self.is_known(index) {
-            return;
-        }
-        self.apply_known(index, data);
-        self.drive_peel();
-    }
-
-    /// Ingest a received repair symbol and its header. Duplicate repair indices
-    /// are ignored.
-    pub fn push_repair(&mut self, header: RepairHeader, data: &[u8]) {
-        debug_assert_eq!(data.len(), self.symbol_len, "push_repair: length mismatch");
-        let key = header.repair_index;
-        if matches!(self.repairs.get(key), Some(Some(_))) {
-            return;
-        }
-
-        let span = header.window_span;
-        let eff = self.dc.min(span as usize);
-        let mut offsets = [0u32; MAX_DC];
-        distinct_offsets(neighbor_seed(key), span, &mut offsets[..eff]);
-
-        let mut reduced = self.pool.pop().unwrap_or_default();
-        reduced.clear();
-        reduced.extend_from_slice(data);
-        let mut unknown = self.take_keys();
-        for &off in &offsets[..eff] {
-            let abs = header.window_base + off as u64;
-            match self.get(abs) {
-                Some(value) => xor_into(&mut reduced, value),
-                None => unknown.push(abs),
+    /// Feed uniquely determined columns from a residual `solution` back into
+    /// the peeler, driving any resulting peel cascade.
+    pub fn learn_determined(
+        &mut self,
+        scratch: &ResidualScratch<Unit>,
+        solution: &Solution<Gf8>,
+    ) -> Result<usize, GraphError> {
+        let learned = fgraph::residual::learn_determined(&mut self.peeler, scratch, solution)?;
+        for (col, &var) in scratch.columns().iter().enumerate() {
+            if solution.is_determined(col) {
+                self.high = self.high.max(var.get().saturating_add(1));
             }
         }
+        Ok(learned)
+    }
 
-        let ready = unknown.len() == 1;
-        let repair = PendingRepair {
-            reduced,
-            unknown,
-            resolved: false,
-            window_base: header.window_base,
+    /// Ingest a received source symbol at absolute `index` by copying `data`.
+    pub fn push_source(&mut self, index: u64, data: &[u8]) -> Result<IngestOutcome, IngestError> {
+        assert_eq!(
+            data.len(),
+            self.symbol_len,
+            "push_source: symbol length mismatch (expected {}, got {})",
+            self.symbol_len,
+            data.len()
+        );
+        if let Some(outcome) = self.preflight_source(index)? {
+            return Ok(outcome);
+        }
+        let prospective_high = self.check_var_span(index, index + 1)?;
+        if let Some(mut buf) = self.spare_pool.pop() {
+            buf.clear();
+            buf.extend_from_slice(data);
+            self.peeler
+                .learn(VarId::new(index), buf)
+                .map_err(|err| map_graph_error(err, index))?;
+        } else {
+            self.peeler
+                .learn_copy(VarId::new(index), data)
+                .map_err(|err| map_graph_error(err, index))?;
+        }
+        self.high = prospective_high;
+        Ok(IngestOutcome::Accepted)
+    }
+
+    /// Ingest a received source symbol at absolute `index`, taking ownership of
+    /// `data` without copying.
+    ///
+    /// Duplicate and retired symbols recycle `data` back into the buffer pool
+    /// (subject to `pool_capacity`).
+    pub fn push_source_owned(
+        &mut self,
+        index: u64,
+        data: Vec<u8>,
+    ) -> Result<IngestOutcome, IngestError> {
+        assert_eq!(
+            data.len(),
+            self.symbol_len,
+            "push_source_owned: symbol length mismatch (expected {}, got {})",
+            self.symbol_len,
+            data.len()
+        );
+        match self.preflight_source(index)? {
+            Some(IngestOutcome::Retired) => {
+                self.recycle_buf(data);
+                return Ok(IngestOutcome::Retired);
+            }
+            Some(IngestOutcome::Duplicate) => {
+                let _ = self.peeler.learn(VarId::new(index), data);
+                return Ok(IngestOutcome::Duplicate);
+            }
+            Some(IngestOutcome::Accepted) | None => {}
+        }
+        let prospective_high = self.check_var_span(index, index + 1)?;
+        self.peeler
+            .learn(VarId::new(index), data)
+            .map_err(|err| map_graph_error(err, index))?;
+        self.high = prospective_high;
+        Ok(IngestOutcome::Accepted)
+    }
+
+    /// Ingest a received LDPC repair symbol and its wire header.
+    pub fn push_repair(
+        &mut self,
+        header: RepairHeader,
+        data: &[u8],
+    ) -> Result<IngestOutcome, IngestError> {
+        assert_eq!(
+            data.len(),
+            self.symbol_len,
+            "push_repair: symbol length mismatch (expected {}, got {})",
+            self.symbol_len,
+            data.len()
+        );
+        if !usize::try_from(header.window_span).is_ok_and(|span| span <= self.window) {
+            return Err(IngestError::InvalidHeader);
+        }
+        let window_end = header
+            .window_base
+            .checked_add(u64::from(header.window_span))
+            .ok_or(IngestError::InvalidHeader)?;
+        if header.window_span > 0 && window_end - 1 > MAX_REPRESENTABLE_VAR_INDEX {
+            return Err(IngestError::IndexNotRepresentable {
+                index: window_end - 1,
+            });
+        }
+
+        let wire_pos = match self
+            .wire_records
+            .binary_search_by_key(&header.repair_index, |rec| rec.repair_index)
+        {
+            Ok(_) => return Ok(IngestOutcome::Duplicate),
+            Err(pos) => pos,
         };
-        if self.repairs.ensure(key).is_none() {
-            // The repair index is already retired; nothing to attach it to.
-            self.recycle(repair.reduced);
-            return;
+
+        if header.window_base < self.low {
+            return Ok(IngestOutcome::Retired);
         }
-        if !repair.unknown.is_empty() {
-            self.unresolved += 1;
+
+        self.check_wire_span(header.repair_index)?;
+
+        if header.window_span == 0 {
+            if !Bits::is_zero(data) {
+                return Err(IngestError::Inconsistent);
+            }
+            self.wire_records.insert(
+                wire_pos,
+                WireRecord {
+                    repair_index: header.repair_index,
+                    window_base: header.window_base,
+                },
+            );
+            return Ok(IngestOutcome::Accepted);
         }
-        for i in 0..repair.unknown.len() {
-            let abs = repair.unknown[i];
-            let spare = self.key_pool.pop();
-            if let Some(list) = self.waiting.ensure(abs) {
-                if list.capacity() == 0
-                    && let Some(v) = spare
-                {
-                    *list = v;
+
+        let prospective_high = self.check_var_span(window_end - 1, window_end)?;
+
+        let eff = u32::try_from(self.dc)
+            .unwrap_or(u32::MAX)
+            .min(header.window_span);
+        let degree = Constant::new(eff).map_err(|_| IngestError::InvalidHeader)?;
+        let generator = WindowedUniform::new(
+            header.window_base,
+            header.window_span,
+            degree,
+            NEIGHBOR_DOMAIN,
+        )
+        .map_err(|_| IngestError::InvalidHeader)?;
+        self.neighbor_buf.clear();
+        generator
+            .neighbors(CheckId::new(header.repair_index), &mut self.neighbor_buf)
+            .map_err(|_| IngestError::InvalidHeader)?;
+
+        self.scratch_sym.copy_from_slice(data);
+        let mut all_known = true;
+        for &var in self.neighbor_buf.support() {
+            match self.peeler.variable_state(var) {
+                VariableState::Known(val) => xor_assign(&mut self.scratch_sym, val),
+                VariableState::Unknown | VariableState::Retired => {
+                    all_known = false;
+                    break;
                 }
-                list.push(key);
             }
         }
-        if let Some(slot) = self.repairs.ensure(key) {
-            *slot = Some(repair);
-            self.repair_count += 1;
+        if all_known {
+            if !Bits::is_zero(&self.scratch_sym) {
+                return Err(IngestError::Inconsistent);
+            }
+            self.wire_records.insert(
+                wire_pos,
+                WireRecord {
+                    repair_index: header.repair_index,
+                    window_base: header.window_base,
+                },
+            );
+            self.high = prospective_high;
+            return Ok(IngestOutcome::Accepted);
         }
-        if ready {
-            self.queue.push(key);
+
+        let local_id = self.next_local_check;
+        let required_checks = (local_id - self.front_local_id()).checked_add(1).ok_or(
+            IngestError::IndexNotRepresentable {
+                index: header.repair_index,
+            },
+        )?;
+        if required_checks > self.limits.max_pending_checks as u64 {
+            return Err(IngestError::LiveSpanExceeded {
+                index: header.repair_index,
+                required: required_checks,
+                limit: self.limits.max_pending_checks,
+            });
         }
-        self.drive_peel();
+        let next_local = local_id
+            .checked_add(1)
+            .ok_or(IngestError::IndexNotRepresentable {
+                index: header.repair_index,
+            })?;
+
+        let edges = self
+            .neighbor_buf
+            .edges()
+            .map_err(|_| IngestError::InvalidHeader)?;
+        self.peeler
+            .push_check(CheckId::new(local_id), edges, data)
+            .map_err(|err| map_graph_error(err, header.repair_index))?;
+
+        self.next_local_check = next_local;
+        self.local_checks.push_back(LocalCheckRecord {
+            local_id,
+            window_base: header.window_base,
+            retired: false,
+        });
+        self.live_check_count += 1;
+        self.wire_records.insert(
+            wire_pos,
+            WireRecord {
+                repair_index: header.repair_index,
+                window_base: header.window_base,
+            },
+        );
+        self.high = prospective_high;
+        Ok(IngestOutcome::Accepted)
     }
 
-    /// Reclaim all state below `horizon`: known symbols, repairs whose window
-    /// starts below it, and stale adjacency. Repair keys left dangling in the
-    /// peel queue are tolerated by [`drive_peel`].
-    pub fn retire_below(&mut self, horizon: u64) {
-        let (cap, known, pool) = (self.pool_cap, &mut self.known, &mut self.pool);
-        let mut dropped = 0usize;
-        for buf in known.retire_below(horizon).flatten() {
-            dropped += 1;
-            if pool.len() < cap {
-                pool.push(buf);
-            }
+    /// Reclaim all state below `horizon`: known variables, check rows whose
+    /// window starts below `horizon`, and retired wire records.
+    pub fn retire_below(&mut self, horizon: u64) -> Result<(), IngestError> {
+        if horizon < self.low {
+            return Err(IngestError::HorizonRegressed {
+                horizon,
+                floor: self.low,
+            });
         }
-        self.known_count -= dropped;
-        let mut spare: Vec<Vec<u64>> = Vec::new();
-        for list in self.waiting.retire_below(horizon) {
-            spare.push(list);
-        }
-        for list in spare {
-            self.recycle_keys(list);
-        }
+        self.peeler
+            .retire_below(VarId::new(horizon))
+            .map_err(|err| map_graph_error(err, horizon))?;
+        self.low = horizon;
+        self.high = self.high.max(horizon);
 
-        // Repairs are keyed by repair index, not source index, so retirement is
-        // a scan over the live repairs (as it was over the map) clearing every
-        // one whose window has fallen below the horizon.
-        let (mut unresolved, mut count) = (self.unresolved, self.repair_count);
-        let cap = self.pool_cap;
-        let (pool, keys) = (&mut self.pool, &mut self.key_pool);
-        for (_, slot) in self.repairs.iter_mut() {
-            let Some(rep) = slot else { continue };
-            if rep.window_base >= horizon {
-                continue;
-            }
-            if !rep.resolved && !rep.unknown.is_empty() {
-                unresolved -= 1;
-            }
-            count -= 1;
-            if let Some(rep) = slot.take() {
-                if pool.len() < cap {
-                    pool.push(rep.reduced);
+        for rec in &mut self.local_checks {
+            if !rec.retired && rec.window_base < horizon {
+                match self.peeler.retire_check(CheckId::new(rec.local_id)) {
+                    Ok(())
+                    | Err(GraphError::IndexRetired { .. } | GraphError::CheckRetired { .. }) => {}
+                    Err(err) => return Err(map_graph_error(err, rec.local_id)),
                 }
-                if rep.unknown.capacity() > 0 && keys.len() < cap {
-                    keys.push(rep.unknown);
-                }
+                rec.retired = true;
+                self.live_check_count -= 1;
             }
         }
-        self.unresolved = unresolved;
-        self.repair_count = count;
-        // Drop the leading run of emptied slots so the ring follows the window.
-        let mut front = self.repairs.base();
-        while matches!(self.repairs.get(front), Some(None)) {
-            front += 1;
+        while self.local_checks.front().is_some_and(|rec| rec.retired) {
+            self.local_checks.pop_front();
         }
-        for _ in self.repairs.retire_below(front) {}
-
-        let repairs = &self.repairs;
-        self.queue
-            .retain(|&k| matches!(repairs.get(k), Some(Some(_))));
+        self.wire_records.retain(|rec| rec.window_base >= horizon);
+        Ok(())
     }
 
-    /// Mark `index` known with `value`, folding it out of every repair that was
-    /// waiting on it. Enqueues repairs that drop to a single unknown. Does not
-    /// itself drive the peel loop.
-    fn apply_known(&mut self, index: u64, value: Vec<u8>) {
-        if self.is_known(index) {
-            self.recycle(value);
-            return;
+    fn preflight_source(&self, index: u64) -> Result<Option<IngestOutcome>, IngestError> {
+        if index > MAX_REPRESENTABLE_VAR_INDEX {
+            return Err(IngestError::IndexNotRepresentable { index });
         }
-        if let Some(list) = self.waiting.get_mut(index) {
-            let keys = std::mem::take(list);
-            for &key in &keys {
-                let Some(Some(rep)) = self.repairs.get_mut(key) else {
-                    continue;
-                };
-                if rep.resolved {
-                    continue;
-                }
-                if let Some(pos) = rep.unknown.iter().position(|&x| x == index) {
-                    rep.unknown.swap_remove(pos);
-                    xor_into(&mut rep.reduced, &value);
-                    match rep.unknown.len() {
-                        1 => self.queue.push(key),
-                        0 => self.unresolved -= 1,
-                        _ => {}
-                    }
-                }
-            }
-            // Hand the adjacency buffer back for reuse.
-            if let Some(list) = self.waiting.get_mut(index) {
-                let mut keys = keys;
-                keys.clear();
-                *list = keys;
-            }
+        if index < self.low {
+            return Ok(Some(IngestOutcome::Retired));
         }
-        match self.known.ensure(index) {
-            Some(slot) => {
-                *slot = Some(value);
-                self.known_count += 1;
-            }
-            // Below the retirement horizon: the symbol is no longer tracked.
-            None => self.recycle(value),
+        match self.peeler.variable_state(VarId::new(index)) {
+            VariableState::Retired => Ok(Some(IngestOutcome::Retired)),
+            VariableState::Known(_) => Ok(Some(IngestOutcome::Duplicate)),
+            VariableState::Unknown => Ok(None),
         }
     }
 
-    /// Peel every repair that has exactly one unknown neighbor, cascading.
-    fn drive_peel(&mut self) {
-        while let Some(key) = self.queue.pop() {
-            let Some(Some(rep)) = self.repairs.get_mut(key) else {
-                continue;
-            };
-            if rep.resolved || rep.unknown.len() != 1 {
-                continue;
-            }
-            let index = rep.unknown[0];
-            // The equation is spent once peeled: move its buffer out rather
-            // than cloning it for `apply_known`.
-            let value = std::mem::take(&mut rep.reduced);
-            rep.resolved = true;
-            self.unresolved -= 1;
-            self.recovered.push(index);
-            self.apply_known(index, value);
+    fn check_var_span(&self, index: u64, end_exclusive: u64) -> Result<u64, IngestError> {
+        let prospective_high = self.high.max(end_exclusive);
+        let required = prospective_high - self.low;
+        if required > self.limits.max_live_vars as u64 {
+            return Err(IngestError::LiveSpanExceeded {
+                index,
+                required,
+                limit: self.limits.max_live_vars,
+            });
         }
+        Ok(prospective_high)
+    }
+
+    fn check_wire_span(&self, repair_index: u64) -> Result<(), IngestError> {
+        let (Some(first), Some(last)) = (self.wire_records.first(), self.wire_records.last())
+        else {
+            return Ok(());
+        };
+        let lo = first.repair_index.min(repair_index);
+        let hi = last.repair_index.max(repair_index);
+        let required = (hi - lo)
+            .checked_add(1)
+            .ok_or(IngestError::IndexNotRepresentable {
+                index: repair_index,
+            })?;
+        if required > self.limits.max_repair_span as u64 {
+            return Err(IngestError::LiveSpanExceeded {
+                index: repair_index,
+                required,
+                limit: self.limits.max_repair_span,
+            });
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn front_local_id(&self) -> u64 {
+        self.local_checks
+            .front()
+            .map_or(self.next_local_check, |rec| rec.local_id)
+    }
+
+    #[inline]
+    fn recycle_buf(&mut self, mut buf: Vec<u8>) {
+        if buf.capacity() != 0 && self.spare_pool.len() < self.pool_cap {
+            buf.clear();
+            self.spare_pool.push(buf);
+        }
+    }
+}
+
+fn map_graph_error(err: GraphError, fallback_index: u64) -> IngestError {
+    match err {
+        GraphError::InconsistentCheck { .. } => IngestError::Inconsistent,
+        GraphError::LiveSpanExceeded {
+            index,
+            required,
+            limit,
+        } => IngestError::LiveSpanExceeded {
+            index,
+            required,
+            limit,
+        },
+        GraphError::IndexNotRepresentable { index } => IngestError::IndexNotRepresentable { index },
+        GraphError::HorizonRegressed { horizon, floor } => {
+            IngestError::HorizonRegressed { horizon, floor }
+        }
+        GraphError::EmptyDomain
+        | GraphError::DomainOverflow { .. }
+        | GraphError::ZeroDegree
+        | GraphError::DegreeExceedsDomain { .. }
+        | GraphError::SampleSpanTooSmall { .. }
+        | GraphError::EdgeLengthMismatch { .. }
+        | GraphError::EmptySupport
+        | GraphError::DuplicateVariable { .. }
+        | GraphError::ZeroWeight { .. } => IngestError::InvalidHeader,
+        GraphError::IndexRetired { .. } | GraphError::CheckRetired { .. } => {
+            IngestError::IndexNotRepresentable {
+                index: fallback_index,
+            }
+        }
+        _ => IngestError::InvalidHeader,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::map_graph_error;
+    use crate::error::IngestError;
+    use fgraph::GraphError;
+
+    #[test]
+    fn map_graph_error_covers_every_arm() {
+        assert_eq!(
+            map_graph_error(GraphError::InconsistentCheck { check: 3 }, 99),
+            IngestError::Inconsistent
+        );
+        assert_eq!(
+            map_graph_error(
+                GraphError::LiveSpanExceeded {
+                    index: 4,
+                    required: 5,
+                    limit: 2,
+                },
+                99,
+            ),
+            IngestError::LiveSpanExceeded {
+                index: 4,
+                required: 5,
+                limit: 2,
+            }
+        );
+        assert_eq!(
+            map_graph_error(GraphError::IndexNotRepresentable { index: 12 }, 99),
+            IngestError::IndexNotRepresentable { index: 12 }
+        );
+        assert_eq!(
+            map_graph_error(
+                GraphError::HorizonRegressed {
+                    horizon: 2,
+                    floor: 7,
+                },
+                99,
+            ),
+            IngestError::HorizonRegressed {
+                horizon: 2,
+                floor: 7,
+            }
+        );
+        assert_eq!(
+            map_graph_error(GraphError::EmptyDomain, 99),
+            IngestError::InvalidHeader
+        );
+        assert_eq!(
+            map_graph_error(GraphError::ZeroWeight { var: 1 }, 99),
+            IngestError::InvalidHeader
+        );
+        assert_eq!(
+            map_graph_error(GraphError::IndexRetired { index: 0, floor: 5 }, 77,),
+            IngestError::IndexNotRepresentable { index: 77 }
+        );
+        assert_eq!(
+            map_graph_error(GraphError::CheckRetired { check: 8 }, 88),
+            IngestError::IndexNotRepresentable { index: 88 }
+        );
+        assert_eq!(
+            map_graph_error(GraphError::ZeroSymbolLen, 99),
+            IngestError::InvalidHeader
+        );
     }
 }

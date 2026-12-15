@@ -1,8 +1,8 @@
 [package]
 name = "mix-dpc"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.93"
 description = "Systematic sliding-window LDPC + HDPC erasure code for latency-aware reliable UDP with HARQ"
 repository = "https://github.com/nanithefkuc/mix-dpc"
 license = "MIT"
@@ -14,6 +14,10 @@ publish = false
 path = "src/lib.rs"
 
 [features]
+default = ["std", "simd"]
+std = ["fgf/std", "gfm/std", "fgraph/std"]
+simd = ["std", "fgf/simd", "gfm/simd", "fgraph/simd"]
+simd512 = ["simd", "fgf/simd512", "gfm/simd512", "fgraph/simd512"]
 # Unstable access to the internal layers, for benchmarks and experimentation.
 # Not covered by any compatibility promise.
 internals = []
@@ -22,17 +26,25 @@ internals = []
 lto = "fat"
 codegen-units = 1
 
+[profile.bench]
+lto = "thin"
+codegen-units = 1
+
 [dependencies]
-# Pinned by revision, not branch: this crate's wire bytes come out of fff's
-# GF(256) arithmetic and kernels, so a floating dependency is a format-break risk.
-fff = { git = "https://github.com/nanithefkuc/fff", rev = "0077ef4463310653d5f18c17a9a5f12b734d04a8" }
+fgf = { version = "=4.5.0", default-features = false, features = ["alloc"] }
+gfm = { version = "=2.2.3", default-features = false, features = ["alloc"] }
+fgraph = { version = "=0.1.0", default-features = false, features = ["residual"] }
 
 [dev-dependencies]
+wchannel = { git = "https://github.com/nanithefkuc/wchannel", tag = "v0.2.0" }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 # Default features pull in plotters + rayon, which we do not use.
-criterion = { version = "0.8", default-features = false, features = [
+criterion = { version = "=0.8.2", default-features = false, features = [
     "cargo_bench_support",
 ] }
 
 [[bench]]
 name = "codec"
 harness = false
+required-features = ["std"]

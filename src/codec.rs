@@ -10,12 +10,102 @@
 //! yields the exact combined deficiency and lets individual symbols be
 //! recovered across generation boundaries.
 
-use crate::error::ConfigError;
-use crate::internals::hdpc::{HdpcEncoder, HdpcRow, HdpcRowStore};
-use crate::internals::ldpc::{LdpcDecoder, LdpcEncoder};
-use crate::internals::ring::IndexSet;
-use crate::internals::solver::{self, Row};
+use alloc::vec::Vec;
+use core::fmt;
+use core::num::NonZeroUsize;
+
+use fgf::Elem;
+use fgraph::peel::VariableSet;
+use fgraph::residual::ResidualScratch;
+use fgraph::weight::Unit;
+use fgraph::{GraphError, VarId};
+use gfm::hybrid::Hybrid;
+
+use crate::error::{ConfigError, IngestError, IngestOutcome};
+use crate::internals::hdpc::{HdpcEncoder, HdpcRowStore, check_hdpc, min_gen_retain};
+use crate::internals::ldpc::{LdpcDecoder, LdpcEncoder, MAX_DC};
+use crate::internals::symbol::Gf8;
 use crate::packet::{HdpcHeader, RepairHeader};
+
+/// Highest source variable index representable in 64-bit word-aligned bitmaps.
+const MAX_REPRESENTABLE_VAR_INDEX: u64 = u64::MAX - 64;
+
+/// Explicit storage bounds for bounded streaming receiver operation.
+///
+/// Enforced on [`Decoder::with_limits`] and
+/// [`StreamReceiver::with_limits`](crate::StreamReceiver::with_limits).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ReceiverLimits {
+    /// Maximum simultaneous live source-variable span `[low, high)` permitted.
+    pub max_live_vars: usize,
+    /// Maximum simultaneous wire LDPC `repair_index` span tracked for duplicate
+    /// rejection and retirement.
+    pub max_repair_span: usize,
+    /// Maximum physical local check-ID span retained in the sparse peeling
+    /// decoder.
+    pub max_pending_checks: usize,
+    /// Optional entry cap for recycled symbol and adjacency buffers (`Some(0)`
+    /// disables recycling; `None` selects the default heuristic).
+    pub pool_capacity: Option<usize>,
+}
+
+impl ReceiverLimits {
+    /// Total, overflow-safe default receiver bounds for geometry `cfg`.
+    ///
+    /// Permits at least `65_536` live logical positions, scaling safely with
+    /// configured window and generation spans without preallocating peak
+    /// symbol storage up front. Legacy [`Decoder::new`] and
+    /// [`crate::StreamReceiver::new`] use these defaults.
+    #[must_use]
+    pub fn default_for(cfg: Config) -> Self {
+        const MIN_DEFAULT_SPAN: usize = 65_536;
+        let gen_span = cfg.gen_k.saturating_mul(cfg.gen_retain.max(1));
+        let geo_span = cfg.window.max(gen_span).saturating_mul(4);
+        let span = geo_span.max(MIN_DEFAULT_SPAN);
+        Self {
+            max_live_vars: span,
+            max_repair_span: span,
+            max_pending_checks: span,
+            pool_capacity: None,
+        }
+    }
+
+    pub(crate) fn validate(self) -> Result<usize, ConfigError> {
+        if self.max_live_vars == 0 {
+            return Err(ConfigError::ZeroLiveLimit {
+                field: "max_live_vars",
+            });
+        }
+        if self.max_repair_span == 0 {
+            return Err(ConfigError::ZeroLiveLimit {
+                field: "max_repair_span",
+            });
+        }
+        if self.max_pending_checks == 0 {
+            return Err(ConfigError::ZeroLiveLimit {
+                field: "max_pending_checks",
+            });
+        }
+        let aligned_vars = self
+            .max_live_vars
+            .checked_add(63)
+            .and_then(|n| n.div_ceil(64).checked_mul(64))
+            .ok_or(ConfigError::LimitNotRepresentable {
+                field: "max_live_vars",
+                value: self.max_live_vars,
+            })?;
+        for (field, value) in [
+            ("max_live_vars", aligned_vars),
+            ("max_repair_span", self.max_repair_span),
+            ("max_pending_checks", self.max_pending_checks),
+        ] {
+            if u64::try_from(value).is_err() || isize::try_from(value).is_err() {
+                return Err(ConfigError::LimitNotRepresentable { field, value });
+            }
+        }
+        Ok(aligned_vars)
+    }
+}
 
 /// Recovery events past this count are pruned on retirement, bounding a caller
 /// that never calls `Decoder::drain_recovered`. Chosen high enough that a
@@ -56,13 +146,33 @@ pub struct Config {
 }
 
 impl Config {
-    /// Check the geometry without building a codec.
+    /// Check the geometry without building a codec or allocating buffers.
     ///
-    /// [`Encoder::new`] and [`Decoder::new`] apply exactly these rules; this
-    /// lets a caller validate a parsed or negotiated configuration up front.
+    /// [`Encoder::new`], [`Decoder::new`], and [`Decoder::with_limits`] apply
+    /// these rules; this lets a caller validate a parsed or negotiated
+    /// configuration up front.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        Encoder::new(*self)?;
-        Decoder::new(*self)?;
+        if self.symbol_len == 0 {
+            return Err(ConfigError::ZeroSymbolLen);
+        }
+        if self.window == 0 {
+            return Err(ConfigError::ZeroWindowWidth);
+        }
+        if self.dc == 0 || self.dc > MAX_DC {
+            return Err(ConfigError::CheckDegreeOutOfRange {
+                dc: self.dc,
+                max: MAX_DC,
+            });
+        }
+        check_hdpc(self.gen_k, self.stride, self.m)?;
+        let min = min_gen_retain(self.gen_k, self.stride);
+        if self.gen_retain < min {
+            return Err(ConfigError::GenRetainTooSmall {
+                retain: self.gen_retain,
+                min,
+            });
+        }
+        let _ = ReceiverLimits::default_for(*self).validate()?;
         Ok(())
     }
 }
@@ -91,6 +201,7 @@ pub struct Encoder {
 impl Encoder {
     /// Build an encoder for `cfg`, which must match the receiver's exactly.
     pub fn new(cfg: Config) -> Result<Self, ConfigError> {
+        cfg.validate()?;
         Ok(Self {
             ldpc: LdpcEncoder::new(cfg.symbol_len, cfg.window, cfg.dc)?,
             hdpc: HdpcEncoder::new(cfg.gen_k, cfg.stride, cfg.m, cfg.symbol_len, cfg.gen_retain)?,
@@ -143,8 +254,8 @@ impl Encoder {
     }
 }
 
-impl core::fmt::Debug for Encoder {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Debug for Encoder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Encoder")
             .field("config", &self.cfg)
             .finish_non_exhaustive()
@@ -156,20 +267,30 @@ pub struct Decoder {
     ldpc: LdpcDecoder,
     hdpc: HdpcRowStore,
     cfg: Config,
+    limits: ReceiverLimits,
+    aligned_vars: NonZeroUsize,
     /// Indices below this have been retired.
     low: u64,
     /// One past the highest source index known to exist.
     high: u64,
-    /// Currently-missing source indices in `[low, high)`, as a bitmap.
-    missing: IndexSet,
+    /// Currently-missing source indices in `[low, high)`, as a bounded bitmap.
+    missing: VariableSet,
     /// Exact deficiency from the last solve: independent symbols still needed.
     deficiency: usize,
     /// Missing indices left undetermined by the last solve.
     undetermined: Vec<u64>,
     /// Indices recovered since the caller last drained them.
     recovered: Vec<u64>,
-    /// Reused row-building buffers (see [`RowScratch`]).
-    scratch: RowScratch,
+    /// Reusable sparse residual snapshot scratch.
+    residual_scratch: ResidualScratch<Unit>,
+    /// Reused column-ordinal buffer for forwarding an eligible HDPC row.
+    hdpc_support: Vec<u32>,
+    /// Reused GF(256) coefficient buffer for forwarding an eligible HDPC row.
+    hdpc_coeffs: Vec<Elem<Gf8>>,
+    /// Temporary buffer for draining feedback peels from `LdpcDecoder`.
+    feedback_scratch: Vec<u64>,
+    /// Latched failure flag; while true, operations fail until `reset()`.
+    failed: bool,
     /// The residual system changed since the last solve in a way that can
     /// determine new symbols. See [`Decoder::resolve`].
     dirty: bool,
@@ -179,31 +300,56 @@ pub struct Decoder {
     stale: bool,
 }
 
-impl core::fmt::Debug for Decoder {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Debug for Decoder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Decoder")
             .field("config", &self.cfg)
+            .field("limits", &self.limits)
             .field("window", &(self.low..self.high))
             .field("missing", &self.missing.len())
             .field("deficiency", &self.deficiency)
+            .field("failed", &self.failed)
             .finish_non_exhaustive()
     }
 }
 
 impl Decoder {
-    /// Build a decoder for `cfg`, which must match the sender's exactly.
+    /// Build a decoder for `cfg` using default bounded receiver limits
+    /// (`ReceiverLimits::default_for(cfg)`).
     pub fn new(cfg: Config) -> Result<Self, ConfigError> {
+        Self::with_limits(cfg, ReceiverLimits::default_for(cfg))
+    }
+
+    /// Build a decoder for `cfg` enforcing explicit storage `limits`.
+    pub fn with_limits(cfg: Config, limits: ReceiverLimits) -> Result<Self, ConfigError> {
+        cfg.validate()?;
+        let aligned_raw = limits.validate()?;
+        let aligned_vars = NonZeroUsize::new(aligned_raw).ok_or(ConfigError::ZeroLiveLimit {
+            field: "max_live_vars",
+        })?;
         Ok(Self {
-            ldpc: LdpcDecoder::new(cfg.symbol_len, cfg.dc)?,
-            hdpc: HdpcRowStore::new(cfg.gen_k, cfg.stride, cfg.m)?,
+            ldpc: LdpcDecoder::new(cfg.symbol_len, cfg.window, cfg.dc, limits)?,
+            hdpc: HdpcRowStore::new(
+                cfg.gen_k,
+                cfg.stride,
+                cfg.m,
+                cfg.symbol_len,
+                limits.pool_capacity,
+            )?,
             cfg,
+            limits,
+            aligned_vars,
             low: 0,
             high: 0,
-            missing: IndexSet::new(),
+            missing: VariableSet::new(aligned_vars),
             deficiency: 0,
             undetermined: Vec::new(),
             recovered: Vec::new(),
-            scratch: RowScratch::default(),
+            residual_scratch: ResidualScratch::new(),
+            hdpc_support: Vec::new(),
+            hdpc_coeffs: Vec::new(),
+            feedback_scratch: Vec::new(),
+            failed: false,
             dirty: false,
             stale: false,
         })
@@ -215,18 +361,242 @@ impl Decoder {
         self.cfg
     }
 
-    /// Ingest a received source symbol at absolute `index`.
-    pub fn ingest_source(&mut self, index: u64, data: &[u8]) {
-        self.ldpc.push_source(index, data);
+    /// The bounded storage limits enforced by this decoder.
+    #[inline]
+    pub fn limits(&self) -> ReceiverLimits {
+        self.limits
+    }
+
+    /// Whether the decoder has latched an algebraic or legacy ingestion
+    /// failure and requires [`reset`](Self::reset) before accepting packets.
+    #[inline]
+    pub fn is_failed(&self) -> bool {
+        self.failed
+    }
+
+    /// Latch failure on this decoder and suppress queued deliveries.
+    #[inline]
+    pub(crate) fn latch_failure(&mut self) {
+        self.failed = true;
+        self.recovered.clear();
+        self.undetermined.clear();
+        self.deficiency = 0;
+        self.dirty = false;
+        self.stale = false;
+    }
+
+    /// Clear all decoder state, horizons, equations, and latched failures while
+    /// preserving the configured geometry and `limits`.
+    pub fn reset(&mut self) {
+        self.failed = false;
+        self.ldpc.reset();
+        self.hdpc.reset();
+        self.low = 0;
+        self.high = 0;
+        self.missing = VariableSet::new(self.aligned_vars);
+        self.deficiency = 0;
+        self.undetermined.clear();
+        self.recovered.clear();
+        self.dirty = false;
+        self.stale = false;
+    }
+
+    // --- checked ingest --------------------------------------------------
+
+    /// Ingest a received source symbol at absolute `index`, returning whether it
+    /// was accepted, already known (`Duplicate`), or below the retired horizon
+    /// (`Retired`).
+    ///
+    /// Preflight rejections return an error without mutating state; algebraic
+    /// contradictions return [`IngestError::Inconsistent`] and latch failure until
+    /// [`reset`](Self::reset). Panics if `data.len() != config().symbol_len`.
+    pub fn try_ingest_source(
+        &mut self,
+        index: u64,
+        data: &[u8],
+    ) -> Result<IngestOutcome, IngestError> {
+        assert_eq!(
+            data.len(),
+            self.cfg.symbol_len,
+            "Decoder::try_ingest_source: symbol length mismatch (expected {}, got {})",
+            self.cfg.symbol_len,
+            data.len(),
+        );
+        if self.failed {
+            return Err(IngestError::DecoderFailed);
+        }
+        let outcome = match self.ldpc.push_source(index, data) {
+            Ok(outcome) => outcome,
+            Err(IngestError::Inconsistent) => {
+                self.latch_failure();
+                return Err(IngestError::Inconsistent);
+            }
+            Err(err) => return Err(err),
+        };
+        if outcome != IngestOutcome::Accepted {
+            return Ok(outcome);
+        }
         self.drop_missing(index);
-        self.note_upto(index + 1);
-        self.resolve();
+        self.note_upto(index + 1)?;
+        self.resolve()?;
+        Ok(IngestOutcome::Accepted)
+    }
+
+    /// Ingest a received source symbol whose buffer the caller hands over.
+    ///
+    /// Returns [`IngestOutcome`] on success without copying; preflight
+    /// rejections leave state untouched and contradictions latch failure until
+    /// [`reset`](Self::reset). Panics if `data.len() != config().symbol_len`.
+    pub fn try_ingest_source_owned(
+        &mut self,
+        index: u64,
+        data: Vec<u8>,
+    ) -> Result<IngestOutcome, IngestError> {
+        assert_eq!(
+            data.len(),
+            self.cfg.symbol_len,
+            "Decoder::try_ingest_source_owned: symbol length mismatch (expected {}, got {})",
+            self.cfg.symbol_len,
+            data.len(),
+        );
+        if self.failed {
+            return Err(IngestError::DecoderFailed);
+        }
+        let outcome = match self.ldpc.push_source_owned(index, data) {
+            Ok(outcome) => outcome,
+            Err(IngestError::Inconsistent) => {
+                self.latch_failure();
+                return Err(IngestError::Inconsistent);
+            }
+            Err(err) => return Err(err),
+        };
+        if outcome != IngestOutcome::Accepted {
+            return Ok(outcome);
+        }
+        self.drop_missing(index);
+        self.note_upto(index + 1)?;
+        self.resolve()?;
+        Ok(IngestOutcome::Accepted)
+    }
+
+    /// Ingest a received LDPC repair symbol.
+    ///
+    /// Preflight rejections return an error without mutating state; algebraic
+    /// contradictions return [`IngestError::Inconsistent`] and latch failure until
+    /// [`reset`](Self::reset). Panics if `data.len() != config().symbol_len`.
+    pub fn try_ingest_ldpc_repair(
+        &mut self,
+        header: RepairHeader,
+        data: &[u8],
+    ) -> Result<IngestOutcome, IngestError> {
+        assert_eq!(
+            data.len(),
+            self.cfg.symbol_len,
+            "Decoder::try_ingest_ldpc_repair: symbol length mismatch (expected {}, got {})",
+            self.cfg.symbol_len,
+            data.len(),
+        );
+        if self.failed {
+            return Err(IngestError::DecoderFailed);
+        }
+        let outcome = match self.ldpc.push_repair(header, data) {
+            Ok(outcome) => outcome,
+            Err(IngestError::Inconsistent) => {
+                self.latch_failure();
+                return Err(IngestError::Inconsistent);
+            }
+            Err(err) => return Err(err),
+        };
+        if outcome != IngestOutcome::Accepted {
+            return Ok(outcome);
+        }
+        if header.window_span > 0 {
+            let end = header.window_base + u64::from(header.window_span);
+            self.note_upto(end)?;
+            self.dirty = true;
+            self.resolve()?;
+        }
+        Ok(IngestOutcome::Accepted)
+    }
+
+    /// Ingest a received HDPC repair symbol.
+    ///
+    /// Preflight rejections return an error without mutating state; algebraic
+    /// contradictions return [`IngestError::Inconsistent`] and latch failure until
+    /// [`reset`](Self::reset). Panics if `data.len() != config().symbol_len`.
+    pub fn try_ingest_hdpc_repair(
+        &mut self,
+        header: HdpcHeader,
+        data: &[u8],
+    ) -> Result<IngestOutcome, IngestError> {
+        assert_eq!(
+            data.len(),
+            self.cfg.symbol_len,
+            "Decoder::try_ingest_hdpc_repair: symbol length mismatch (expected {}, got {})",
+            self.cfg.symbol_len,
+            data.len(),
+        );
+        if self.failed {
+            return Err(IngestError::DecoderFailed);
+        }
+        let r = usize::from(header.repair_local);
+        if r >= self.cfg.m {
+            return Err(IngestError::InvalidHeader);
+        }
+        let stride = self.cfg.stride as u64;
+        let gen_k = self.cfg.gen_k as u64;
+        let base = header
+            .gen_id
+            .checked_mul(stride)
+            .ok_or(IngestError::IndexNotRepresentable { index: u64::MAX })?;
+        let last = base
+            .checked_add(gen_k - 1)
+            .ok_or(IngestError::IndexNotRepresentable { index: u64::MAX })?;
+        if last > MAX_REPRESENTABLE_VAR_INDEX {
+            return Err(IngestError::IndexNotRepresentable { index: last });
+        }
+        if base < self.low {
+            return Ok(IngestOutcome::Retired);
+        }
+        let end = last + 1;
+        let prospective_high = self.high.max(end);
+        let required = prospective_high - self.low;
+        if required > self.limits.max_live_vars as u64 {
+            return Err(IngestError::LiveSpanExceeded {
+                index: last,
+                required,
+                limit: self.limits.max_live_vars,
+            });
+        }
+        let outcome = self.hdpc.push(header.gen_id, r, data);
+        if outcome != IngestOutcome::Accepted {
+            return Ok(outcome);
+        }
+        self.note_upto(end)?;
+        self.dirty = true;
+        self.resolve()?;
+        Ok(IngestOutcome::Accepted)
+    }
+
+    // --- legacy unchecked ingest -----------------------------------------
+
+    /// Ingest a received source symbol at absolute `index`.
+    ///
+    /// Legacy infallible wrapper: prefers fail-safe failure latching
+    /// ([`is_failed`](Self::is_failed)) on rejection or inconsistency instead
+    /// of silent drop; prefer [`try_ingest_source`](Self::try_ingest_source)
+    /// for new callers. Panics if `data.len() != config().symbol_len`.
+    pub fn ingest_source(&mut self, index: u64, data: &[u8]) {
+        if self.try_ingest_source(index, data).is_err() {
+            self.latch_failure();
+        }
     }
 
     /// Take a symbol buffer the decoder has finished with, if one is spare.
     ///
-    /// Pair with [`ingest_source_owned`](Self::ingest_source_owned): receive
-    /// into the returned buffer and hand it straight back, and the ingest path
+    /// Pair with [`ingest_source_owned`](Self::ingest_source_owned) or
+    /// [`try_ingest_source_owned`](Self::try_ingest_source_owned): receive into
+    /// the returned buffer and hand it straight back, and the ingest path
     /// neither copies nor allocates in steady state.
     #[inline]
     pub fn take_recycled(&mut self) -> Option<Vec<u8>> {
@@ -235,35 +605,38 @@ impl Decoder {
 
     /// Ingest a received source symbol whose buffer the caller hands over.
     ///
-    /// A transport that already owns the datagram's heap buffer avoids the
-    /// `memcpy` [`ingest_source`](Self::ingest_source) pays. The decoder
-    /// keeps the buffer while the symbol is live and recycles it into its pool
-    /// on retirement, so this does not allocate either.
+    /// Legacy infallible wrapper: latches failure ([`is_failed`](Self::is_failed))
+    /// on rejection or inconsistency; prefer
+    /// [`try_ingest_source_owned`](Self::try_ingest_source_owned) for new
+    /// callers. Panics if `data.len() != config().symbol_len`.
     pub fn ingest_source_owned(&mut self, index: u64, data: Vec<u8>) {
-        debug_assert_eq!(data.len(), self.cfg.symbol_len);
-        self.ldpc.push_source_owned(index, data);
-        self.drop_missing(index);
-        self.note_upto(index + 1);
-        self.resolve();
+        if self.try_ingest_source_owned(index, data).is_err() {
+            self.latch_failure();
+        }
     }
 
     /// Ingest a received LDPC repair symbol.
+    ///
+    /// Legacy infallible wrapper: latches failure ([`is_failed`](Self::is_failed))
+    /// on malformed headers, bound violations, or inconsistency; prefer
+    /// [`try_ingest_ldpc_repair`](Self::try_ingest_ldpc_repair) for new
+    /// callers. Panics if `data.len() != config().symbol_len`.
     pub fn ingest_ldpc_repair(&mut self, header: RepairHeader, data: &[u8]) {
-        self.ldpc.push_repair(header, data);
-        if header.window_span > 0 {
-            self.note_upto(header.window_base + header.window_span as u64);
+        if self.try_ingest_ldpc_repair(header, data).is_err() {
+            self.latch_failure();
         }
-        self.dirty = true;
-        self.resolve();
     }
 
     /// Ingest a received HDPC repair symbol.
+    ///
+    /// Legacy infallible wrapper: latches failure ([`is_failed`](Self::is_failed))
+    /// on malformed headers, bound violations, or inconsistency; prefer
+    /// [`try_ingest_hdpc_repair`](Self::try_ingest_hdpc_repair) for new
+    /// callers. Panics if `data.len() != config().symbol_len`.
     pub fn ingest_hdpc_repair(&mut self, header: HdpcHeader, data: &[u8]) {
-        let gen_id = header.gen_id;
-        self.hdpc.push(gen_id, header.repair_local as usize, data);
-        self.note_upto(self.hdpc.layout().last_index(gen_id) + 1);
-        self.dirty = true;
-        self.resolve();
+        if self.try_ingest_hdpc_repair(header, data).is_err() {
+            self.latch_failure();
+        }
     }
 
     /// Force a residual solve even if no new equation or column change is
@@ -274,20 +647,45 @@ impl Decoder {
     /// part of the supported surface.
     #[doc(hidden)]
     pub fn resolve_now(&mut self) {
+        if self.failed {
+            return;
+        }
         self.dirty = true;
-        self.resolve();
+        let _ = self.resolve();
     }
 
+    // --- queries & retirement --------------------------------------------
+
     /// Whether source symbol `index` is available (received or recovered).
+    ///
+    /// Returns `false` if the decoder has latched a failure.
     #[inline]
     pub fn is_known(&self, index: u64) -> bool {
+        if self.failed {
+            return false;
+        }
         self.ldpc.is_known(index)
     }
 
     /// Borrow source symbol `index`, if it is available.
+    ///
+    /// Returns `None` if the decoder has latched a failure.
     #[inline]
     pub fn get(&self, index: u64) -> Option<&[u8]> {
+        if self.failed {
+            return None;
+        }
         self.ldpc.get(index)
+    }
+
+    /// Exact undecodability signal: independent symbols still needed to resolve
+    /// the current residual (`|missing| - combined rank`).
+    ///
+    /// Recomputes if prior retirement invalidated the cached signal. Returns
+    /// [`IngestError::DecoderFailed`] if the decoder has latched a failure.
+    pub fn try_residual_deficiency(&mut self) -> Result<usize, IngestError> {
+        self.refresh_signal()?;
+        Ok(self.deficiency)
     }
 
     /// Exact undecodability signal: independent symbols still needed to resolve
@@ -295,57 +693,108 @@ impl Decoder {
     ///
     /// Kept exact incrementally across ingests; only retirement forces a
     /// recompute, which happens here rather than on the ingest path.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the decoder has latched a failure (`self.is_failed()` is true);
+    /// use [`try_residual_deficiency`](Self::try_residual_deficiency) to inspect
+    /// the failure error cleanly.
     pub fn residual_deficiency(&mut self) -> usize {
-        self.refresh_signal();
-        self.deficiency
+        self.try_residual_deficiency()
+            .expect("Decoder::residual_deficiency called on a failed decoder; call reset() first")
     }
 
     /// Missing (known-to-exist, not yet recovered) source indices in
     /// `[lo, hi)`. Used by the deadline layer to name the give-up set without
     /// probing every index in the retirement range.
+    ///
+    /// Yields nothing if the decoder has latched a failure.
     pub fn missing_in(&self, lo: u64, hi: u64) -> impl Iterator<Item = u64> + '_ {
-        self.missing.range(lo, hi)
+        (!self.failed)
+            .then(|| {
+                self.missing
+                    .range(VarId::new(lo), VarId::new(hi))
+                    .map(VarId::get)
+            })
+            .into_iter()
+            .flatten()
     }
 
     /// Missing source indices the last solve could not determine.
+    ///
+    /// Recomputes if prior retirement invalidated the cached signal. Returns
+    /// [`IngestError::DecoderFailed`] if the decoder has latched a failure.
+    pub fn try_unresolved_indices(&mut self) -> Result<&[u64], IngestError> {
+        self.refresh_signal()?;
+        Ok(&self.undetermined)
+    }
+
+    /// Missing source indices the last solve could not determine.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the decoder has latched a failure (`self.is_failed()` is true);
+    /// use [`try_unresolved_indices`](Self::try_unresolved_indices) to inspect
+    /// the failure error cleanly.
     pub fn unresolved_indices(&mut self) -> &[u64] {
-        self.refresh_signal();
-        &self.undetermined
+        self.try_unresolved_indices()
+            .expect("Decoder::unresolved_indices called on a failed decoder; call reset() first")
     }
 
     #[inline]
-    fn refresh_signal(&mut self) {
-        if self.stale {
-            self.resolve_now();
+    fn refresh_signal(&mut self) -> Result<(), IngestError> {
+        if self.failed {
+            return Err(IngestError::DecoderFailed);
         }
+        if self.stale {
+            self.dirty = true;
+            self.resolve()?;
+        }
+        Ok(())
     }
 
     /// Reclaim all decoder state for source indices below `horizon`.
     ///
-    /// Retirement only ever *shrinks* the residual system — a row that
-    /// references a retired column stops being eligible — so it can never
-    /// determine anything new and needs no solve. It does invalidate the cached
-    /// signal (columns and rows both vanish, and the rank change is not
-    /// derivable cheaply), which the next query recomputes.
-    pub fn retire_below(&mut self, horizon: u64) {
-        if horizon == 0 {
-            return;
+    /// Equal horizons are idempotent no-ops; regressing horizons below the
+    /// current floor return [`IngestError::HorizonRegressed`] without mutating
+    /// state.
+    pub fn try_retire_below(&mut self, horizon: u64) -> Result<(), IngestError> {
+        if self.failed {
+            return Err(IngestError::DecoderFailed);
         }
-        self.ldpc.retire_below(horizon);
+        if horizon < self.low {
+            return Err(IngestError::HorizonRegressed {
+                horizon,
+                floor: self.low,
+            });
+        }
+        if horizon == self.low {
+            return Ok(());
+        }
+        self.ldpc.retire_below(horizon)?;
         self.hdpc.retire_below(horizon);
-        self.missing.retire_below(horizon);
+        self.missing.retire_below(VarId::new(horizon));
         self.undetermined.retain(|&i| i >= horizon);
-        // Recovery events are pruned lazily, in `drain_recovered`: retirement
-        // runs once per symbol on a streaming receiver, and an O(n) scan there
-        // showed up as a measurable per-ingest cost. This is only a bound
-        // against a caller that never drains at all.
         if self.recovered.len() > RECOVERED_SOFT_CAP {
             self.recovered.retain(|&i| i >= horizon);
         }
-        if horizon > self.low {
-            self.low = horizon;
-        }
+        self.low = horizon;
+        self.high = self.high.max(horizon);
         self.stale = true;
+        Ok(())
+    }
+
+    /// Reclaim all decoder state for source indices below `horizon`.
+    ///
+    /// Monotone no-op if `horizon <= self.low` or the decoder has already
+    /// latched a failure.
+    pub fn retire_below(&mut self, horizon: u64) {
+        if self.failed || horizon <= self.low {
+            return;
+        }
+        if self.try_retire_below(horizon).is_err() {
+            self.latch_failure();
+        }
     }
 
     /// Retained state sizes, for memory diagnostics.
@@ -361,47 +810,42 @@ impl Decoder {
     /// Drain the source indices recovered since the last call, in the order
     /// they were reconstructed.
     ///
-    /// This is how a transport learns what became deliverable; the alternative
-    /// is polling [`is_known`](Self::is_known) per index. Indices already
-    /// dropped by [`retire_below`](Self::retire_below) are filtered out, so an
-    /// event is never reported for a symbol the decoder no longer holds.
+    /// Indices already dropped by retirement are filtered out, and yields
+    /// nothing while the decoder has latched a failure.
     ///
     /// Draining reuses the queue's buffer, so this does not allocate.
     #[inline]
     pub fn drain_recovered(&mut self) -> impl Iterator<Item = u64> + '_ {
         let low = self.low;
-        self.recovered.drain(..).filter(move |&i| i >= low)
+        let failed = self.failed;
+        self.recovered
+            .drain(..)
+            .filter(move |&i| !failed && i >= low)
     }
+
+    // --- internals -------------------------------------------------------
 
     /// Extend the known-existence horizon to `upto` (exclusive), recording any
     /// not-yet-received indices as missing.
-    ///
-    /// A new unknown column adds no equation, so the rank is unchanged and the
-    /// deficiency rises by exactly one per discovered gap — no solve needed.
-    fn note_upto(&mut self, upto: u64) {
+    fn note_upto(&mut self, upto: u64) -> Result<(), IngestError> {
         while self.high < upto {
             let j = self.high;
             if j >= self.low && !self.ldpc.is_known(j) {
-                self.missing.insert(j);
+                self.missing
+                    .insert(VarId::new(j))
+                    .map_err(|err| map_graph_error(err, j))?;
                 // `note_upto` is monotone in `j`, so this stays sorted.
                 self.undetermined.push(j);
                 self.deficiency += 1;
             }
             self.high += 1;
         }
+        Ok(())
     }
 
     /// Drop `index` from the residual: it is now known.
-    ///
-    /// `deficiency = n - rank`. Deleting an undetermined column leaves the rank
-    /// untouched (its pivot row has another nonzero by definition), so the
-    /// deficiency falls by exactly one; at `deficiency == 0` the rank is capped
-    /// by the column count and it stays zero — hence `saturating_sub`.
-    /// Several columns can disappear in one batch (a peel cascade), so the
-    /// stale `undetermined` entries left behind are only ever observed after
-    /// the solve this marks dirty.
     fn drop_missing(&mut self, index: u64) {
-        if !self.missing.remove(index) {
+        if !self.missing.remove(VarId::new(index)) {
             return;
         }
         if let Ok(pos) = self.undetermined.binary_search(&index) {
@@ -412,20 +856,7 @@ impl Decoder {
     }
 
     /// Peel + unified residual solve to a fixpoint, updating the cached signal.
-    ///
-    /// The dense solve only runs when the residual system changed in a way that
-    /// can create a new singleton row. Exactly two events can:
-    ///
-    /// * a new **equation** arrived (LDPC or HDPC repair, or retirement
-    ///   reshaping the system) — the caller sets [`Self::dirty`]; or
-    /// * a **column disappeared** — a missing index became known by arrival,
-    ///   peeling, or a previous solve — [`Self::drop_missing`] sets it.
-    ///
-    /// A newly *discovered* missing index only widens row supports, so it can
-    /// never determine anything; its effect on the signal is exact and applied
-    /// incrementally in [`Self::note_upto`]. That is what keeps
-    /// `residual_deficiency()` exact without solving on every ingest.
-    fn resolve(&mut self) {
+    fn resolve(&mut self) -> Result<(), IngestError> {
         let start = self.recovered.len();
         self.ldpc.drain_recovered_into(&mut self.recovered);
         for k in start..self.recovered.len() {
@@ -433,137 +864,218 @@ impl Decoder {
             self.drop_missing(i);
         }
         if !self.dirty {
-            return;
+            return Ok(());
         }
         self.dirty = false;
         self.stale = false;
+
+        match self.resolve_loop() {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                if err == IngestError::Inconsistent {
+                    self.latch_failure();
+                }
+                Err(err)
+            }
+        }
+    }
+
+    fn resolve_loop(&mut self) -> Result<(), IngestError> {
         loop {
+            // Fold everything newly known into the stored HDPC rows BEFORE the
+            // empty-`missing` early exit so corrupted all-known HDPC rows still
+            // fail immediately with `Inconsistent`.
+            if !self.hdpc.is_empty_store() {
+                let ldpc = &self.ldpc;
+                self.hdpc.reduce(self.low, self.high, |i| ldpc.get(i))?;
+            }
             if self.missing.is_empty() {
                 self.deficiency = 0;
                 self.undetermined.clear();
-                return;
+                return Ok(());
             }
             if self.hdpc.is_empty() && !self.ldpc.has_unresolved() {
-                // No equations: every missing symbol is undetermined.
+                // Fast path with no live equations: every missing symbol is
+                // undetermined and deficiency is exact.
                 self.deficiency = self.missing.len();
                 self.undetermined.clear();
-                self.undetermined.extend(self.missing.iter());
-                return;
+                self.undetermined
+                    .extend(self.missing.iter().map(VarId::get));
+                return Ok(());
             }
-            // Fold everything newly known into the stored HDPC rows before
-            // building the system; each column is folded exactly once.
-            let ldpc = &self.ldpc;
-            self.hdpc.reduce(self.low, self.high, |i| ldpc.get(i));
 
-            let unknowns: Vec<u64> = self.missing.iter().collect();
-            let mut scratch = std::mem::take(&mut self.scratch);
-            let rows = self.build_rows(&unknowns, &mut scratch);
-            let sol = solver::solve(&unknowns, &rows, self.cfg.symbol_len);
-            drop(rows);
-            self.scratch = scratch;
+            let mut solver = {
+                let view = self
+                    .ldpc
+                    .residual_into(&mut self.residual_scratch, &self.missing)
+                    .map_err(|err| map_graph_error(err, self.high))?;
+                let cols = view.column_count();
+                if u32::try_from(cols).is_err() {
+                    return Err(IngestError::LiveSpanExceeded {
+                        index: self.high.saturating_sub(1),
+                        required: cols as u64,
+                        limit: u32::MAX as usize,
+                    });
+                }
+                let mut solver = Hybrid::<Gf8>::new(cols, self.cfg.symbol_len);
+                solver.extend_equations(&view);
+                for hr in self.hdpc.eligible_rows(self.low, self.high) {
+                    self.hdpc_support.clear();
+                    self.hdpc_coeffs.clear();
+                    for (idx, coeff) in hr.terms() {
+                        let ord = view.ordinal(VarId::new(idx)).ok_or_else(|| {
+                            debug_assert!(
+                                false,
+                                "eligible HDPC column {idx} absent from residual snapshot"
+                            );
+                            IngestError::DecoderFailed
+                        })?;
+                        debug_assert!(
+                            self.hdpc_support.last().is_none_or(|&prev| prev < ord),
+                            "eligible HDPC terms must produce strictly increasing ordinals"
+                        );
+                        self.hdpc_support.push(ord);
+                        self.hdpc_coeffs.push(coeff);
+                    }
+                    solver.push_deferred_field_row(&self.hdpc_support, &self.hdpc_coeffs, hr.rhs);
+                }
+                solver
+            };
 
-            if sol.recovered.is_empty() {
-                self.deficiency = sol.deficiency;
-                self.undetermined = sol.undetermined;
-                return;
+            let solution = solver.solve().map_err(|_| IngestError::Inconsistent)?;
+            let cols = self.residual_scratch.column_count();
+            let mut determined_count = 0usize;
+            for col in 0..cols {
+                if solution.is_determined(col) {
+                    let var = self.residual_scratch.columns()[col];
+                    let removed = self.missing.remove(var);
+                    debug_assert!(removed, "determined residual column missing from set");
+                    self.recovered.push(var.get());
+                    determined_count += 1;
+                }
             }
-            for (idx, val) in sol.recovered {
-                self.missing.remove(idx);
-                self.recovered.push(idx);
-                self.ldpc.push_source_owned(idx, val);
+            if determined_count == 0 {
+                self.deficiency = cols - solution.rank();
+                self.undetermined.clear();
+                self.undetermined.extend(
+                    self.residual_scratch
+                        .columns()
+                        .iter()
+                        .copied()
+                        .map(VarId::get),
+                );
+                return Ok(());
             }
-            let start = self.recovered.len();
-            self.ldpc.drain_recovered_into(&mut self.recovered);
-            for k in start..self.recovered.len() {
-                self.missing.remove(self.recovered[k]);
+
+            self.ldpc
+                .learn_determined(&self.residual_scratch, &solution)
+                .map_err(|err| map_graph_error(err, self.high))?;
+
+            self.feedback_scratch.clear();
+            self.ldpc.drain_recovered_into(&mut self.feedback_scratch);
+            for &idx in &self.feedback_scratch {
+                let in_determined = self
+                    .residual_scratch
+                    .ordinal(VarId::new(idx))
+                    .is_some_and(|col| solution.is_determined(col as usize));
+                debug_assert!(
+                    in_determined,
+                    "peeler feedback peeled coordinate {idx} outside Hybrid determined set"
+                );
+                if self.missing.remove(VarId::new(idx)) {
+                    self.recovered.push(idx);
+                }
             }
         }
     }
+}
 
-    /// Build the residual equations over `unknowns` (the current missing set).
-    ///
-    /// Nothing is copied: LDPC rows borrow the reduced symbol out of the
-    /// peeling decoder and HDPC rows borrow the running reduction out of the
-    /// row store. Only the term lists land in `scratch`, whose buffers are
-    /// reused across solves.
-    fn build_rows<'a>(&'a self, unknowns: &[u64], scratch: &'a mut RowScratch) -> Vec<Row<'a>> {
-        let gen_k = self.cfg.gen_k as u64;
-        // `unknowns` is a snapshot of `missing`, so membership is a bit test.
-        debug_assert_eq!(unknowns.len(), self.missing.len());
-        let live = |i: &u64| self.missing.contains(*i);
-        let hdpc_live = |hr: &HdpcRow<'_>| {
-            hr.base >= self.low && hr.base + gen_k <= self.high && !hr.is_spent()
-        };
-
-        // Pass 1: fill the term lists.
-        //
-        // Unresolved LDPC rows (GF(2)); include only if every unknown neighbor
-        // is a live column.
-        let mut n_terms = 0usize;
-        for (neighbors, _) in self.ldpc.unresolved_equations() {
-            if !neighbors.iter().all(live) {
-                continue;
-            }
-            let terms = scratch.term_slot(n_terms);
-            terms.clear();
-            terms.extend(neighbors.iter().map(|&i| (i, 1u8)));
-            n_terms += 1;
+fn map_graph_error(err: GraphError, fallback_index: u64) -> IngestError {
+    match err {
+        GraphError::InconsistentCheck { .. } => IngestError::Inconsistent,
+        GraphError::LiveSpanExceeded {
+            index,
+            required,
+            limit,
+        } => IngestError::LiveSpanExceeded {
+            index,
+            required,
+            limit,
+        },
+        GraphError::IndexNotRepresentable { index } => IngestError::IndexNotRepresentable { index },
+        GraphError::HorizonRegressed { horizon, floor } => {
+            IngestError::HorizonRegressed { horizon, floor }
         }
-        let n_ldpc = n_terms;
-
-        // HDPC rows (GF(256) Cauchy); include only fully-arrived, non-retired
-        // generations, whose every unfolded column is therefore a live one.
-        for hr in self.hdpc.rows().filter(hdpc_live) {
-            let terms = scratch.term_slot(n_terms);
-            terms.clear();
-            terms.extend(hr.terms());
-            n_terms += 1;
-        }
-
-        // Pass 2: hand out borrows. Both filters are replayed verbatim, so the
-        // i-th surviving equation pairs with the i-th term slot.
-        let mut rows = Vec::with_capacity(n_terms);
-        for ((_, reduced), terms) in self
-            .ldpc
-            .unresolved_equations()
-            .filter(|(n, _)| n.iter().all(live))
-            .zip(scratch.terms.iter())
-        {
-            rows.push(Row {
-                terms,
-                rhs: reduced,
-            });
-        }
-        for (hr, terms) in self
-            .hdpc
-            .rows()
-            .filter(hdpc_live)
-            .zip(scratch.terms[n_ldpc..].iter())
-        {
-            rows.push(Row { terms, rhs: hr.rhs });
-        }
-        rows
+        GraphError::GeometryOverflow { cols, .. } => IngestError::LiveSpanExceeded {
+            index: fallback_index,
+            required: cols,
+            limit: u32::MAX as usize,
+        },
+        _ => IngestError::DecoderFailed,
     }
 }
 
-/// Reusable per-solve term lists, one per residual row.
-///
-/// Owned by [`Decoder`] and taken out for the duration of a solve, so a
-/// steady-state `resolve()` on the loss path allocates nothing. Right-hand
-/// sides are not copied at all: rows borrow them from the LDPC decoder and the
-/// HDPC row store.
-#[derive(Default)]
-struct RowScratch {
-    terms: Vec<Vec<(u64, u8)>>,
-}
+#[cfg(test)]
+mod tests {
+    use super::map_graph_error;
+    use crate::error::IngestError;
+    use fgraph::GraphError;
 
-impl RowScratch {
-    /// Term list `n`, growing the pool by at most one slot per call.
-    #[inline]
-    fn term_slot(&mut self, n: usize) -> &mut Vec<(u64, u8)> {
-        if self.terms.len() == n {
-            self.terms.push(Vec::new());
-        }
-        &mut self.terms[n]
+    #[test]
+    fn map_graph_error_covers_every_arm() {
+        assert_eq!(
+            map_graph_error(GraphError::InconsistentCheck { check: 7 }, 0),
+            IngestError::Inconsistent
+        );
+        assert_eq!(
+            map_graph_error(
+                GraphError::LiveSpanExceeded {
+                    index: 9,
+                    required: 10,
+                    limit: 8,
+                },
+                0,
+            ),
+            IngestError::LiveSpanExceeded {
+                index: 9,
+                required: 10,
+                limit: 8,
+            }
+        );
+        assert_eq!(
+            map_graph_error(GraphError::IndexNotRepresentable { index: 42 }, 0),
+            IngestError::IndexNotRepresentable { index: 42 }
+        );
+        assert_eq!(
+            map_graph_error(
+                GraphError::HorizonRegressed {
+                    horizon: 1,
+                    floor: 5,
+                },
+                0,
+            ),
+            IngestError::HorizonRegressed {
+                horizon: 1,
+                floor: 5,
+            }
+        );
+        assert_eq!(
+            map_graph_error(
+                GraphError::GeometryOverflow {
+                    rows: 4,
+                    cols: u64::from(u32::MAX) + 1,
+                },
+                11,
+            ),
+            IngestError::LiveSpanExceeded {
+                index: 11,
+                required: u64::from(u32::MAX) + 1,
+                limit: u32::MAX as usize,
+            }
+        );
+        assert_eq!(
+            map_graph_error(GraphError::ZeroSymbolLen, 0),
+            IngestError::DecoderFailed
+        );
     }
 }

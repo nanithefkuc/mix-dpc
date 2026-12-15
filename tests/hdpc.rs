@@ -238,9 +238,10 @@ fn reference_cellular_geometry_recovers_a_burst() {
     assert_full(&dec, &sources);
 }
 
-/// The headline property of the unified solve: with the *same* losses and the *same* number of HDPC
-/// repairs, the unified solve folds LDPC rows into the residual system, so a
-/// gap that HDPC-alone cannot close is closed once LDPC rows contribute rank.
+/// The headline property of the unified solve: with the *same* losses and the
+/// *same* number of HDPC repairs, the unified solve folds LDPC rows into the
+/// residual system, so a gap that HDPC-alone cannot close is closed once LDPC
+/// rows contribute rank.
 #[test]
 fn ldpc_rows_cut_the_hdpc_needed_in_the_mixed_solve() {
     let n = 32; // single generation
@@ -510,7 +511,7 @@ fn gated_resolve_matches_always_solving() {
         // A stall with a live deficiency is what the gate is about: make sure
         // the run actually produces one. Reading the signal is itself a
         // recompute trigger, so only do it at checkpoints.
-        if i % 16 == 0 {
+        if i.is_multiple_of(16) {
             let (d_gated, d_eager) = (gated.residual_deficiency(), eager.residual_deficiency());
             assert_eq!(d_gated, d_eager, "deficiency diverged at source {i}");
             assert_eq!(
@@ -538,4 +539,128 @@ fn gated_resolve_matches_always_solving() {
         checked_gap,
         "the stream never stalled; the gate was never exercised"
     );
+}
+
+#[test]
+fn overlapping_generations_solve_cross_boundary_stopping_set() {
+    use mix_dpc::IngestOutcome;
+
+    let cfg = Config {
+        symbol_len: 32,
+        window: 16,
+        dc: 3,
+        gen_k: 16,
+        stride: 8,
+        m: 2,
+        gen_retain: 3,
+    };
+    let n = 24; // gen 0 = [0, 16), gen 1 = [8, 24)
+    let (sources, _ldpc, hdpc) = encode_mix(cfg, n, 0);
+
+    // Gen 0 loses {4, 5, 8} (3 unknowns > m=2 -> stuck at deficiency 1 alone).
+    // Gen 1 loses {8, 16} (shared 8 plus 16 -> together 4 unknowns, 4 HDPC rows).
+    let lost = [4usize, 5, 8, 16];
+    let mut dec = Decoder::new(cfg).unwrap();
+    for (i, s) in sources.iter().enumerate() {
+        if !lost.contains(&i) {
+            assert_eq!(
+                dec.try_ingest_source(i as u64, s),
+                Ok(IngestOutcome::Accepted)
+            );
+        }
+    }
+
+    // Feed only gen 0 repairs: 2 repairs < 3 losses in gen 0 -> nothing recovered.
+    for (g, j, r) in hdpc.iter().filter(|(g, _, _)| *g == 0) {
+        let h = HdpcHeader {
+            gen_id: *g,
+            repair_local: *j as u16,
+        };
+        assert_eq!(
+            dec.try_ingest_hdpc_repair(h, r),
+            Ok(IngestOutcome::Accepted)
+        );
+    }
+    assert_eq!(dec.try_residual_deficiency(), Ok(2));
+    for &i in &lost {
+        assert!(!dec.is_known(i as u64));
+    }
+
+    // Adding gen 1 repairs closes {8, 16}, unlocking {4, 5} in gen 0 as well.
+    for (g, j, r) in hdpc.iter().filter(|(g, _, _)| *g == 1) {
+        let h = HdpcHeader {
+            gen_id: *g,
+            repair_local: *j as u16,
+        };
+        assert_eq!(
+            dec.try_ingest_hdpc_repair(h, r),
+            Ok(IngestOutcome::Accepted)
+        );
+    }
+    assert_eq!(dec.try_residual_deficiency(), Ok(0));
+    assert!(!dec.is_failed());
+    assert_full(&dec, &sources);
+}
+
+#[cfg(feature = "internals")]
+#[test]
+fn internals_hdpc_store_and_ldpc_decoder_integrate_cleanly() {
+    use mix_dpc::IngestOutcome;
+    use mix_dpc::ReceiverLimits;
+    use mix_dpc::internals::hdpc::{GenLayout, HdpcEncoder, HdpcRowStore, min_gen_retain};
+    use mix_dpc::internals::ldpc::LdpcDecoder;
+
+    let (gen_k, stride, m, symbol_len) = (8usize, 4usize, 3usize, 32usize);
+    let retain = min_gen_retain(gen_k, stride);
+    assert_eq!(retain, 2);
+
+    let layout = GenLayout { gen_k, stride };
+    assert_eq!(layout.base(1), 4);
+    assert_eq!(layout.last_index(1), 11);
+    let mut covered = Vec::new();
+    layout.for_each_gen(5, |g, local| covered.push((g, local)));
+    assert_eq!(covered, vec![(0, 5), (1, 1)]);
+
+    let mut enc = HdpcEncoder::new(gen_k, stride, m, symbol_len, retain).unwrap();
+    let mut store = HdpcRowStore::new(gen_k, stride, m, symbol_len, Some(4)).unwrap();
+    let limits = ReceiverLimits {
+        max_live_vars: 32,
+        max_repair_span: 32,
+        max_pending_checks: 32,
+        pool_capacity: Some(4),
+    };
+    let mut ldpc = LdpcDecoder::new(symbol_len, 8, 2, limits).unwrap();
+
+    let sources: Vec<Vec<u8>> = (0..12u64).map(|i| source_at(i, symbol_len)).collect();
+    let mut completed = Vec::new();
+    for (i, s) in sources.iter().enumerate() {
+        enc.push_source(i as u64, s);
+        if i != 2 {
+            assert_eq!(ldpc.push_source(i as u64, s), Ok(IngestOutcome::Accepted));
+        }
+        completed.clear();
+        enc.drain_completed_into(&mut completed);
+        for &g in &completed {
+            for r in 0..m {
+                let bytes = enc.repair(g, r).unwrap();
+                assert_eq!(store.push(g, r, bytes), IngestOutcome::Accepted);
+            }
+        }
+    }
+
+    store.reduce(0, 12, |idx| ldpc.get(idx)).unwrap();
+    let active_gen0: Vec<_> = store
+        .eligible_rows(0, 12)
+        .filter(|r| r.gen_id == 0)
+        .collect();
+    assert_eq!(active_gen0.len(), m);
+    for row in &active_gen0 {
+        let terms: Vec<u64> = row.terms().map(|(idx, _)| idx).collect();
+        assert_eq!(terms, vec![2]);
+    }
+
+    store.retire_below(1);
+    assert!(store.eligible_rows(1, 12).all(|r| r.gen_id >= 1));
+    store.reset();
+    assert!(store.is_empty_store());
 }

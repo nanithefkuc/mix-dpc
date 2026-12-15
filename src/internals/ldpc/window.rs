@@ -4,6 +4,9 @@
 //! this window is dense and sequential — unlike the decoder, which tracks a
 //! sparse set of received/recovered symbols.
 
+use alloc::vec;
+use alloc::vec::Vec;
+
 /// Ring buffer holding the last `capacity` source symbols by absolute index.
 pub struct SourceWindow {
     symbol_len: usize,
@@ -51,6 +54,7 @@ impl SourceWindow {
     }
 
     /// True if `index` is currently retained.
+    #[allow(dead_code)]
     #[inline]
     pub fn contains(&self, index: u64) -> bool {
         index >= self.oldest_index() && index < self.pushed

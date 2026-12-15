@@ -303,3 +303,274 @@ fn drain_recovered_reports_each_repair_exactly_once() {
     // Draining is destructive: the same events must not surface twice.
     assert!(rx.drain_recovered().next().is_none());
 }
+
+#[test]
+fn bounded_stream_receiver_with_limits_and_try_apis() {
+    use mix_dpc::{IngestError, IngestOutcome, ReceiverLimits};
+
+    let cfg = StreamConfig {
+        mix: MIX,
+        ttl_ticks: 300,
+        rtt_ticks: 40,
+    };
+    let limits = ReceiverLimits {
+        max_live_vars: 48,
+        max_repair_span: 64,
+        max_pending_checks: 32,
+        pool_capacity: Some(16),
+    };
+    let mut rx = StreamReceiver::with_limits(cfg, limits).unwrap();
+    assert_eq!(rx.limits(), limits);
+    assert!(!rx.is_failed());
+    assert_eq!(rx.retired_below(), 0);
+
+    // Before any timing sample, advance is a no-op and produces nothing.
+    let mut abandoned = Vec::with_capacity(8);
+    rx.advance_into(100, &mut abandoned);
+    assert!(abandoned.is_empty());
+
+    let (sources, ldpc, hdpc) = encode(MIX, 64, 1);
+    let lost = [10usize, 11, 12];
+    for (i, s) in sources[..48].iter().enumerate() {
+        if !lost.contains(&i) {
+            let mut buf = rx
+                .take_recycled()
+                .unwrap_or_else(|| vec![0u8; MIX.symbol_len]);
+            buf.clear();
+            buf.extend_from_slice(s);
+            assert_eq!(
+                rx.try_ingest_source_owned(i as u64, buf, i as u64 * INT),
+                Ok(IngestOutcome::Accepted)
+            );
+        }
+    }
+
+    // Exceeding max_live_vars=48 is rejected as a preflight error without latching failure.
+    assert_eq!(
+        rx.try_ingest_source(100, &sources[0], 1000),
+        Err(IngestError::LiveSpanExceeded {
+            index: 100,
+            required: 101,
+            limit: 48,
+        })
+    );
+    assert!(!rx.is_failed());
+
+    // Advance past index 16 deadline (16 * 10 + 300 = 460) while burst 10..=12 is unrecovered.
+    rx.advance_into(461, &mut abandoned);
+    assert_eq!(abandoned, vec![10, 11, 12]);
+    assert!(rx.retired_below() > 12);
+
+    // Ingesting HDPC/LDPC repairs for retired gen 0 returns Retired cleanly.
+    let (g0, j0, r0) = &hdpc[0];
+    assert_eq!(
+        rx.try_ingest_hdpc_repair(
+            HdpcHeader {
+                gen_id: *g0,
+                repair_local: *j0 as u16,
+            },
+            r0,
+        ),
+        Ok(IngestOutcome::Retired)
+    );
+    assert_eq!(
+        rx.try_ingest_ldpc_repair(ldpc[0].0, &ldpc[0].1),
+        Ok(IngestOutcome::Retired)
+    );
+    assert_eq!(rx.try_residual_deficiency(), Ok(0));
+    assert_eq!(rx.try_unresolved_indices(), Ok(&[][..]));
+
+    let mut nacks = Vec::with_capacity(4);
+    rx.nacks_into(461, &mut nacks);
+    assert!(nacks.is_empty());
+
+    // After advancing the retirement horizon, sources 48..64 fit within max_live_vars = 48.
+    for (offset, s) in sources[48..].iter().enumerate() {
+        let i = 48 + offset;
+        assert_eq!(
+            rx.try_ingest_source(i as u64, s, i as u64 * INT),
+            Ok(IngestOutcome::Accepted)
+        );
+    }
+    assert_eq!(rx.try_residual_deficiency(), Ok(0));
+
+    // Reset clears timing samples, horizons, and state while preserving limits.
+    rx.reset();
+    assert_eq!(rx.limits(), limits);
+    assert_eq!(rx.retired_below(), 0);
+    assert!(!rx.is_failed());
+    assert_eq!(
+        rx.try_ingest_source(0, &sources[0], 10_000),
+        Ok(IngestOutcome::Accepted)
+    );
+    rx.advance_into(10_050, &mut abandoned);
+    assert_eq!(rx.retired_below(), 0);
+}
+
+#[test]
+fn wchannel_causal_gilbert_elliott_with_jitter_and_duplicates() {
+    use mix_dpc::IngestOutcome;
+    use std::collections::BTreeMap;
+    use wchannel::InitialState;
+    use wchannel::packet::{
+        DeliveryParams, DeliveryQueue, DuplicationMode, JitterDist, LossModel, PacketGeParams,
+    };
+    use wchannel::rng::Seed;
+
+    #[derive(Clone)]
+    enum WirePacket {
+        Source(u64, Vec<u8>, u64),
+        Ldpc(RepairHeader, Vec<u8>),
+        Hdpc(HdpcHeader, Vec<u8>),
+    }
+
+    let mix = Config {
+        m: 10,
+        gen_retain: 6,
+        ..MIX
+    };
+    let n = 192usize;
+    let owd = 15u64;
+    let scfg = StreamConfig {
+        mix,
+        ttl_ticks: 400,
+        rtt_ticks: 36,
+    };
+    let policy = SenderPolicy {
+        ldpc_period: 6,
+        proactive_hdpc: 2,
+    };
+
+    let mut tx = StreamSender::new(mix, policy).unwrap();
+    let mut rx = StreamReceiver::new(scfg).unwrap();
+    let mut rng = SplitMix64::new(0x0ACE_2026);
+    let mut sources = Vec::with_capacity(n);
+
+    let key = Seed::new(0x5743_4841).stream(0);
+    let params = DeliveryParams {
+        loss: LossModel::gilbert_elliott(PacketGeParams {
+            pi_bad: 0.08,
+            mean_bad_len: 5.0,
+            loss_good: 0.005,
+            loss_bad: 0.45,
+        })
+        .unwrap(),
+        initial: InitialState::Zero,
+        base_delay: owd as f64,
+        jitter: 3.0,
+        dist: JitterDist::Uniform,
+        dup_prob: 0.25,
+        dup_max_extra: 1,
+        duplication: DuplicationMode::NetworkCopy,
+    };
+    let mut queue: DeliveryQueue<WirePacket> = DeliveryQueue::new(key, params).unwrap();
+
+    for i in 0..n {
+        let mut s = vec![0u8; mix.symbol_len];
+        fill(&mut rng, &mut s);
+        let send_tick = i as u64 * INT;
+        let idx = tx.push_source(&s);
+        sources.push(s.clone());
+        queue
+            .submit(WirePacket::Source(idx, s, send_tick), send_tick as f64)
+            .unwrap();
+        tx.emit_pending(|em, payload| {
+            let pkt = match em {
+                Emission::Ldpc(h) => WirePacket::Ldpc(h, payload.to_vec()),
+                Emission::Hdpc(h) => WirePacket::Hdpc(h, payload.to_vec()),
+            };
+            queue.submit(pkt, send_tick as f64).unwrap();
+        });
+    }
+
+    let mut seen_duplicate = false;
+    let mut seen_recovered = 0usize;
+    let mut last_nack: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut nacks = Vec::with_capacity(8);
+    let mut abandoned = Vec::with_capacity(16);
+    let mut recovered = Vec::with_capacity(16);
+    let mut direct_accepted = vec![false; n];
+    let mut recovered_flags = vec![false; n];
+    let mut abandoned_flags = vec![false; n];
+
+    let end_tick = n as u64 * INT + scfg.ttl_ticks + 100;
+    for tick in 0..=end_tick {
+        let now = tick as f64;
+        queue
+            .release_through(now, |arr| {
+                let outcome = match arr.payload.as_ref() {
+                    WirePacket::Source(idx, data, send_tick) => {
+                        let res = rx.try_ingest_source(*idx, data, *send_tick);
+                        if res == Ok(IngestOutcome::Accepted) {
+                            direct_accepted[*idx as usize] = true;
+                        }
+                        res
+                    }
+                    WirePacket::Ldpc(h, data) => rx.try_ingest_ldpc_repair(*h, data),
+                    WirePacket::Hdpc(h, data) => rx.try_ingest_hdpc_repair(*h, data),
+                }
+                .expect("causal network packets never fail preflight or consistency");
+                if outcome == IngestOutcome::Duplicate {
+                    seen_duplicate = true;
+                }
+            })
+            .unwrap();
+
+        recovered.clear();
+        recovered.extend(rx.drain_recovered());
+        for idx in recovered.iter().copied() {
+            let i = idx as usize;
+            assert_eq!(rx.get(idx), Some(&sources[i][..]));
+            assert!(!direct_accepted[i], "received {i} must not emit recovered");
+            assert!(!recovered_flags[i], "recovered {i} reported twice");
+            recovered_flags[i] = true;
+            seen_recovered += 1;
+        }
+
+        nacks.clear();
+        rx.nacks_into(tick, &mut nacks);
+        for &req in &nacks {
+            let due = last_nack
+                .get(&req.gen_id)
+                .is_none_or(|&prev| tick.saturating_sub(prev) >= scfg.rtt_ticks);
+            if due {
+                last_nack.insert(req.gen_id, tick);
+                let reply_send = (tick + owd) as f64;
+                tx.serve_nack(req, |em, payload| {
+                    if let Emission::Hdpc(h) = em {
+                        queue
+                            .submit(WirePacket::Hdpc(h, payload.to_vec()), reply_send)
+                            .unwrap();
+                    }
+                });
+            }
+        }
+
+        abandoned.clear();
+        rx.advance_into(tick, &mut abandoned);
+        for &idx in &abandoned {
+            abandoned_flags[idx as usize] = true;
+        }
+    }
+
+    assert!(!rx.is_failed());
+    assert!(
+        seen_duplicate,
+        "NetworkCopy duplication should exercise Duplicate"
+    );
+    assert!(seen_recovered > 0, "codec should recover dropped packets");
+    let retired = rx.retired_below() as usize;
+    assert!(retired >= n - mix.gen_k);
+    for (i, ((&d, &r), &a)) in direct_accepted[..retired]
+        .iter()
+        .zip(&recovered_flags[..retired])
+        .zip(&abandoned_flags[..retired])
+        .enumerate()
+    {
+        let count = u8::from(d) + u8::from(r) + u8::from(a);
+        assert_eq!(
+            count, 1,
+            "index {i} violated received/recovered/abandoned partition"
+        );
+    }
+}

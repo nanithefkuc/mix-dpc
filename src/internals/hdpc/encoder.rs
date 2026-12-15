@@ -1,21 +1,13 @@
-//! HDPC layer: dense MDS parity over GF(256).
-//!
-//! Source indices are tiled into (optionally overlapping) fixed-size generations.
-//! Within a generation, repair `r` is a Cauchy-weighted sum of the generation's
-//! source symbols, so any `gen_k` of `gen_k + m` symbols reconstruct it.
-//!
-//! The decoder does not run a black-box Reed–Solomon decode per generation. It
-//! stores each received repair as a dense GF(256) equation over the
-//! generation's sources; the codec merges those with the unresolved LDPC rows
-//! into one residual system (see [`crate::internals::solver`]). This yields the
-//! exact combined deficiency and cross-generation / partial recovery.
+//! HDPC encoder: dense MDS Cauchy parity over GF(256).
 
-use std::collections::HashMap;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::ops::Range;
 
-use fff::gf8;
+use fgf::Elem;
 
 use crate::error::ConfigError;
-use crate::internals::symbol::{scale_xor_into, scale_xor_rows};
+use crate::internals::symbol::{Gf8, scale_xor_rows};
 
 /// Maps source indices onto generations. Generation `g` covers
 /// `[g*stride, g*stride + gen_k)`; `stride < gen_k` overlaps generations.
@@ -26,11 +18,13 @@ pub struct GenLayout {
 }
 
 impl GenLayout {
+    #[cfg_attr(not(feature = "internals"), allow(dead_code))]
     #[inline]
     pub fn base(&self, gen_id: u64) -> u64 {
         gen_id * self.stride as u64
     }
 
+    #[cfg_attr(not(feature = "internals"), allow(dead_code))]
     #[inline]
     pub fn last_index(&self, gen_id: u64) -> u64 {
         self.base(gen_id) + self.gen_k as u64 - 1
@@ -59,24 +53,26 @@ impl GenLayout {
 /// (`0..m`). MDS by construction for `gen_k + m <= 256`.
 #[inline]
 pub(crate) fn hdpc_coeff(gen_k: usize, local: usize, r: usize) -> u8 {
-    gf8::Elem((local as u8) ^ (gen_k + r) as u8).inv().to_raw()
+    Elem::<Gf8>::from_raw((local as u8) ^ (gen_k + r) as u8)
+        .inv()
+        .to_raw()
 }
 
 /// The full `gen_k x m` Cauchy coefficient block, row-major by `local`.
 ///
-/// Held as `gf8::Elem` so a source's whole coefficient row can be handed to
-/// `fff`'s scatter kernel without per-symbol conversion.
-fn coeff_block(gen_k: usize, m: usize) -> Vec<gf8::Elem> {
+/// Held as `Elem<Gf8>` so a source's whole coefficient row can be handed to
+/// `fgf`'s scatter kernel without per-symbol conversion.
+pub(crate) fn coeff_block(gen_k: usize, m: usize) -> Vec<Elem<Gf8>> {
     let mut t = Vec::with_capacity(gen_k * m);
     for local in 0..gen_k {
         for r in 0..m {
-            t.push(gf8::Elem(hdpc_coeff(gen_k, local, r)));
+            t.push(Elem::<Gf8>::from_raw(hdpc_coeff(gen_k, local, r)));
         }
     }
     t
 }
 
-fn check(gen_k: usize, stride: usize, m: usize) -> Result<(), ConfigError> {
+pub(crate) fn check_hdpc(gen_k: usize, stride: usize, m: usize) -> Result<(), ConfigError> {
     if gen_k == 0 || m == 0 || gen_k + m > 256 {
         return Err(ConfigError::InvalidHdpcGeometry { gen_k, m });
     }
@@ -92,10 +88,6 @@ fn check(gen_k: usize, stride: usize, m: usize) -> Result<(), ConfigError> {
 pub const fn min_gen_retain(gen_k: usize, stride: usize) -> usize {
     gen_k.div_ceil(stride)
 }
-
-// ---------------------------------------------------------------------------
-// Encoder
-// ---------------------------------------------------------------------------
 
 /// One slot of the encoder's generation ring.
 struct GenSlot {
@@ -127,7 +119,7 @@ pub struct HdpcEncoder {
     /// `[(s*m + r) * symbol_len ..][..symbol_len]`.
     repairs: Vec<u8>,
     /// `gen_k * m` Cauchy coefficients, `coeffs[local * m + r]`.
-    coeffs: Vec<gf8::Elem>,
+    coeffs: Vec<Elem<Gf8>>,
     slots: Vec<GenSlot>,
     completed: Vec<u64>,
 }
@@ -146,7 +138,7 @@ impl HdpcEncoder {
         if symbol_len == 0 {
             return Err(ConfigError::ZeroSymbolLen);
         }
-        check(gen_k, stride, m)?;
+        check_hdpc(gen_k, stride, m)?;
         let min = min_gen_retain(gen_k, stride);
         if retain < min {
             return Err(ConfigError::GenRetainTooSmall { retain, min });
@@ -176,7 +168,7 @@ impl HdpcEncoder {
 
     /// Byte range of slot `s`'s repair block.
     #[inline]
-    fn block(&self, s: usize) -> std::ops::Range<usize> {
+    fn block(&self, s: usize) -> Range<usize> {
         let w = self.m * self.symbol_len;
         s * w..(s + 1) * w
     }
@@ -250,169 +242,60 @@ impl HdpcEncoder {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Decoder-side dense row store
-// ---------------------------------------------------------------------------
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rng::SplitMix64;
 
-/// A received HDPC repair, kept as a dense GF(256) equation over its
-/// generation's sources and *progressively reduced* against the sources that
-/// have become known.
-struct StoredRow {
-    /// Original RHS with every folded column already XORed out.
-    rhs: Vec<u8>,
-    /// Bit `local` set once that column has been folded into `rhs`.
-    folded: Vec<u64>,
-    /// Columns still unfolded, i.e. the row's live terms.
-    remaining: usize,
-}
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 
-impl StoredRow {
-    #[inline]
-    fn is_folded(&self, local: usize) -> bool {
-        self.folded[local / 64] & (1 << (local % 64)) != 0
-    }
-
-    #[inline]
-    fn mark(&mut self, local: usize) {
-        self.folded[local / 64] |= 1 << (local % 64);
-        self.remaining -= 1;
-    }
-}
-
-/// One stored repair as a dense equation over its generation's sources.
-pub struct HdpcRow<'a> {
-    pub r: usize,
-    pub base: u64,
-    /// RHS reduced against every currently-known source of the generation.
-    pub rhs: &'a [u8],
-    row: &'a StoredRow,
-    coeffs: &'a [gf8::Elem],
-    gen_k: usize,
-    m: usize,
-}
-
-impl HdpcRow<'_> {
-    /// `(source_index, coefficient)` for every column not yet folded into
-    /// [`rhs`](Self::rhs) — the row's unknowns.
-    pub fn terms(&self) -> impl Iterator<Item = (u64, u8)> + '_ {
-        (0..self.gen_k).filter_map(move |local| {
-            if self.row.is_folded(local) {
-                return None;
-            }
-            Some((
-                self.base + local as u64,
-                self.coeffs[local * self.m + self.r].to_raw(),
-            ))
-        })
-    }
-
-    /// Whether every column has been folded out (the row carries no unknowns).
-    #[inline]
-    pub fn is_spent(&self) -> bool {
-        self.row.remaining == 0
-    }
-}
-
-/// Stores received HDPC repair rows for the residual solver.
-pub struct HdpcRowStore {
-    layout: GenLayout,
-    gen_k: usize,
-    m: usize,
-    /// `gen_k * m` Cauchy coefficients, `coeffs[local * m + r]`.
-    coeffs: Vec<gf8::Elem>,
-    rows: HashMap<(u64, usize), StoredRow>,
-}
-
-impl HdpcRowStore {
-    pub fn new(gen_k: usize, stride: usize, m: usize) -> Result<Self, ConfigError> {
-        check(gen_k, stride, m)?;
-        Ok(Self {
-            layout: GenLayout { gen_k, stride },
-            gen_k,
-            m,
-            coeffs: coeff_block(gen_k, m),
-            rows: HashMap::new(),
-        })
-    }
-
-    #[inline]
-    pub fn layout(&self) -> GenLayout {
-        self.layout
-    }
-
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.rows.len()
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-
-    /// Store repair `r` of `gen_id` (idempotent on duplicate delivery).
-    pub fn push(&mut self, gen_id: u64, r: usize, data: &[u8]) {
-        let gen_k = self.gen_k;
-        self.rows.entry((gen_id, r)).or_insert_with(|| StoredRow {
-            rhs: data.to_vec(),
-            folded: vec![0u64; gen_k.div_ceil(64)],
-            remaining: gen_k,
-        });
-    }
-
-    /// Fold every newly-known source of the rows covering `[lo, hi)` into their
-    /// running reduction.
-    ///
-    /// Reducing a row used to be redone from scratch on every solve — `gen_k`
-    /// full-symbol GF(256) passes per row per solve, which dominated the whole
-    /// loss path. Each column is now folded exactly once, when its source first
-    /// becomes known.
-    pub fn reduce<'a>(&mut self, lo: u64, hi: u64, known: impl Fn(u64) -> Option<&'a [u8]>) {
-        let (gen_k, m) = (self.gen_k, self.m);
-        let (layout, coeffs) = (self.layout, &self.coeffs);
-        for (&(gen_id, r), row) in self.rows.iter_mut() {
-            if row.remaining == 0 {
-                continue;
-            }
-            let base = layout.base(gen_id);
-            if base < lo || base + gen_k as u64 > hi {
-                continue; // not a live equation yet
-            }
-            for local in 0..gen_k {
-                if row.is_folded(local) {
-                    continue;
-                }
-                let c = coeffs[local * m + r].to_raw();
-                if c == 0 {
-                    row.mark(local); // contributes nothing, ever
-                    continue;
-                }
-                if let Some(v) = known(base + local as u64) {
-                    scale_xor_into(&mut row.rhs, v, c);
-                    row.mark(local);
-                }
-            }
+    fn fnv(bytes: &[u8], h: &mut u64) {
+        for &b in bytes {
+            *h ^= u64::from(b);
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
         }
     }
 
-    /// Iterate the stored rows as dense equations, borrowing each reduced RHS.
-    pub fn rows(&self) -> impl Iterator<Item = HdpcRow<'_>> + '_ {
-        self.rows.iter().map(|(&(gen_id, r), row)| HdpcRow {
-            r,
-            base: self.layout.base(gen_id),
-            rhs: &row.rhs,
-            row,
-            coeffs: &self.coeffs,
-            gen_k: self.gen_k,
-            m: self.m,
-        })
+    #[test]
+    fn cauchy_coefficients_match_frozen_hash() {
+        let mut hash = FNV_OFFSET;
+        for gen_k in [16usize, 32, 64] {
+            for m in [4usize, 16] {
+                for local in 0..gen_k {
+                    for r in 0..m {
+                        fnv(&[hdpc_coeff(gen_k, local, r)], &mut hash);
+                    }
+                }
+            }
+        }
+        assert_eq!(hash, 0x40f6_339a_fe3c_8115);
     }
 
-    /// Drop rows for generations entirely below `horizon`.
-    pub fn retire_below(&mut self, horizon: u64) {
-        let gen_k = self.gen_k as u64;
-        let layout = self.layout;
-        self.rows
-            .retain(|&(g, _), _| layout.base(g) + gen_k > horizon);
+    #[test]
+    fn hdpc_encoder_wire_bytes_match_frozen_hash() {
+        let (gen_k, stride, m, symbol_len, retain) = (32, 32, 16, 256, 8);
+        let mut enc = HdpcEncoder::new(gen_k, stride, m, symbol_len, retain).unwrap();
+        let mut rng = SplitMix64::new(0xDEAD_BEEF);
+        let mut hdpc_hash = FNV_OFFSET;
+        let mut completed = Vec::new();
+        let mut sym = vec![0u8; symbol_len];
+
+        for idx in 0..256u64 {
+            for b in sym.iter_mut() {
+                *b = (rng.next_u64() & 0xff) as u8;
+            }
+            enc.push_source(idx, &sym);
+            completed.clear();
+            enc.drain_completed_into(&mut completed);
+            for &g in &completed {
+                for r in 0..m {
+                    if let Some(bytes) = enc.repair(g, r) {
+                        fnv(bytes, &mut hdpc_hash);
+                    }
+                }
+            }
+        }
+
+        assert_eq!(hdpc_hash, 0xd9bd_08b1_be86_9b23);
     }
 }

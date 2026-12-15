@@ -7,56 +7,14 @@
 //!
 //! Run: `cargo run --release --example sim_4g`
 
-use mix_dpc::HdpcHeader;
-use mix_dpc::RepairHeader;
+use std::collections::BTreeMap;
+
 use mix_dpc::codec::{Config, Decoder, Encoder};
 use mix_dpc::rng::SplitMix64;
-
-// --- channel ------------------------------------------------------------
-
-/// Two-state Gilbert–Elliott channel. Bursts of loss in the "bad" state model
-/// 4G fades/handovers.
-struct Ge {
-    p_gb: f64, // good -> bad
-    p_bg: f64, // bad  -> good
-    loss_g: f64,
-    loss_b: f64,
-    bad: bool,
-    rng: SplitMix64,
-}
-
-impl Ge {
-    fn new(pi_bad: f64, mean_burst: f64, loss_g: f64, loss_b: f64, seed: u64) -> Self {
-        let p_bg = 1.0 / mean_burst;
-        let p_gb = p_bg * pi_bad / (1.0 - pi_bad);
-        Self {
-            p_gb,
-            p_bg,
-            loss_g,
-            loss_b,
-            bad: false,
-            rng: SplitMix64::new(seed),
-        }
-    }
-
-    fn unit(&mut self) -> f64 {
-        (self.rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64
-    }
-
-    /// Transmit one packet; `true` if dropped.
-    fn drop_packet(&mut self) -> bool {
-        let loss = if self.bad { self.loss_b } else { self.loss_g };
-        let dropped = self.unit() < loss;
-        if self.bad {
-            if self.unit() < self.p_bg {
-                self.bad = false;
-            }
-        } else if self.unit() < self.p_gb {
-            self.bad = true;
-        }
-        dropped
-    }
-}
+use mix_dpc::{HdpcHeader, RepairHeader};
+use wchannel::InitialState;
+use wchannel::packet::{DeliveryParams, DeliveryQueue, LossModel, PacketGeParams};
+use wchannel::rng::Seed;
 
 // --- pre-encoded stream -------------------------------------------------
 
@@ -82,7 +40,7 @@ fn encode(cfg: Config, n: usize, ldpc_period: usize) -> Stream {
         }
         enc.push_source(&s);
         sources.push(s);
-        if ldpc_period > 0 && (i + 1) % ldpc_period == 0 {
+        if ldpc_period > 0 && (i + 1).is_multiple_of(ldpc_period) {
             let mut r = vec![0u8; cfg.symbol_len];
             let h = enc.emit_ldpc_repair(&mut r);
             ldpc.push((i as u64, h, r));
@@ -130,43 +88,44 @@ enum Arr {
 
 fn simulate(cfg: Config, sp: SimParams, ge_seed: u64) -> Metrics {
     let stream = encode(cfg, sp.n, sp.ldpc_period);
-    let mut ge = Ge::new(0.05, 8.0, 0.001, 0.5, ge_seed);
     let rtt = 2 * sp.owd;
 
-    // Schedule of arrivals by tick.
-    use std::collections::BTreeMap;
-    let mut sched: BTreeMap<u64, Vec<Arr>> = BTreeMap::new();
+    let key = Seed::new(ge_seed).stream(0);
+    let delivery = DeliveryParams {
+        loss: LossModel::gilbert_elliott(PacketGeParams {
+            pi_bad: 0.05,
+            mean_bad_len: 8.0,
+            loss_good: 0.001,
+            loss_bad: 0.5,
+        })
+        .expect("valid Gilbert-Elliott parameters"),
+        initial: InitialState::Zero,
+        base_delay: sp.owd as f64,
+        ..Default::default()
+    };
+    let mut queue: DeliveryQueue<Arr> = DeliveryQueue::new(key, delivery).expect("valid queue");
     let mut repair_tx: u64 = 0;
 
     // Sources.
     for (i, s) in stream.sources.iter().enumerate() {
-        if !ge.drop_packet() {
-            sched
-                .entry(i as u64 + sp.owd)
-                .or_default()
-                .push(Arr::Source(i as u64, s.clone()));
-        }
+        queue
+            .submit(Arr::Source(i as u64, s.clone()), i as f64)
+            .expect("source submission is chronological");
     }
     // Proactive LDPC repairs.
     for (tick, h, r) in &stream.ldpc {
         repair_tx += 1;
-        if !ge.drop_packet() {
-            sched
-                .entry(tick + sp.owd)
-                .or_default()
-                .push(Arr::Ldpc(*h, r.clone()));
-        }
+        queue
+            .submit(Arr::Ldpc(*h, r.clone()), *tick as f64)
+            .expect("LDPC submission is chronological");
     }
     // Proactive HDPC repairs (first m_proactive of each generation).
     for (g, tick, reps) in &stream.hdpc {
         for (j, r) in reps.iter().take(sp.m_proactive).enumerate() {
             repair_tx += 1;
-            if !ge.drop_packet() {
-                sched
-                    .entry(tick + sp.owd)
-                    .or_default()
-                    .push(Arr::Hdpc(*g, j, r.clone()));
-            }
+            queue
+                .submit(Arr::Hdpc(*g, j, r.clone()), *tick as f64)
+                .expect("HDPC submission is chronological");
         }
     }
 
@@ -189,27 +148,25 @@ fn simulate(cfg: Config, sp: SimParams, ge_seed: u64) -> Metrics {
 
     let end = sp.n as u64 + sp.ttl + 4 * sp.owd;
     for t in 0..=end {
-        if let Some(arrs) = sched.remove(&t) {
-            for a in arrs {
-                match a {
-                    Arr::Source(i, d) => {
-                        full.ingest_source(i, &d);
-                        ldpc_only.ingest_source(i, &d);
-                    }
-                    Arr::Ldpc(h, d) => {
-                        full.ingest_ldpc_repair(h, &d);
-                        ldpc_only.ingest_ldpc_repair(h, &d);
-                    }
-                    Arr::Hdpc(g, j, d) => full.ingest_hdpc_repair(
-                        HdpcHeader {
-                            gen_id: g,
-                            repair_local: j as u16,
-                        },
-                        &d,
-                    ),
+        queue
+            .release_through(t as f64, |arr| match arr.payload.as_ref() {
+                Arr::Source(i, d) => {
+                    full.ingest_source(*i, d);
+                    ldpc_only.ingest_source(*i, d);
                 }
-            }
-        }
+                Arr::Ldpc(h, d) => {
+                    full.ingest_ldpc_repair(*h, d);
+                    ldpc_only.ingest_ldpc_repair(*h, d);
+                }
+                Arr::Hdpc(g, j, d) => full.ingest_hdpc_repair(
+                    HdpcHeader {
+                        gen_id: *g,
+                        repair_local: *j as u16,
+                    },
+                    d,
+                ),
+            })
+            .expect("causal release succeeds");
 
         // HARQ trigger for generations that just fully arrived: request the
         // exact number of this generation's still-undetermined symbols.
@@ -229,15 +186,13 @@ fn simulate(cfg: Config, sp: SimParams, ge_seed: u64) -> Metrics {
                 && deadline.saturating_sub(t) >= rtt
                 && let Some(reps) = hdpc_by_gen.get(&g)
             {
-                // Send `d` more repairs beyond the proactive ones.
+                // Send `d` more repairs beyond the proactive ones so they arrive at `t + rtt`.
+                let send_time = (t + rtt - sp.owd) as f64;
                 for (j, r) in reps.iter().enumerate().skip(sp.m_proactive).take(d) {
                     repair_tx += 1;
-                    if !ge.drop_packet() {
-                        sched
-                            .entry(t + rtt)
-                            .or_default()
-                            .push(Arr::Hdpc(g, j, r.clone()));
-                    }
+                    queue
+                        .submit(Arr::Hdpc(g, j, r.clone()), send_time)
+                        .expect("HARQ submission is in the future");
                 }
             }
         }
@@ -261,6 +216,12 @@ fn simulate(cfg: Config, sp: SimParams, ge_seed: u64) -> Metrics {
             ldpc_only.retire_below(horizon);
         }
     }
+
+    assert!(!full.is_failed(), "full decoder latched unexpected failure");
+    assert!(
+        !ldpc_only.is_failed(),
+        "ldpc-only decoder latched unexpected failure"
+    );
 
     // Metrics.
     let mut residual_full = 0usize;

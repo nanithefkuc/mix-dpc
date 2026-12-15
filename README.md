@@ -1,7 +1,7 @@
 > [!WARNING]
 > This library was made with the help of AI. While the library has tests
-to check for regressions, things may break. Audit the code yourself, or with
-your own agent before using.
+> to check for regressions, things may break. Audit the code yourself, or with
+> your own agent before using.
 
 # Mixed Density Parity Check code
 
@@ -10,35 +10,42 @@ reliable UDP with HARQ.
 
 Two parity layers run over the same stream of source symbols:
 
-- **LDPC** (sparse) — a windowed sparse LT code over GF(2). A repair symbol is
-  the XOR of a few source symbols drawn from a sliding window; recovery is
-  XOR-only peeling. Cheap, and it handles the bulk of the losses.
+- **LDPC** (sparse) — a windowed sparse LT code over GF(2) powered by
+  [`fgraph`](https://github.com/nanithefkuc/fgraph). A repair symbol is the XOR
+  of a few source symbols drawn from a sliding window; recovery is XOR-only
+  peeling. Cheap, and it handles the bulk of the losses.
 - **HDPC** (dense) — local MDS Cauchy parity over GF(256). Received repairs are
-  kept as dense equations and merged with the stalled LDPC rows into a single
-  residual solve. This resolves the local stopping sets peeling cannot, and
-  yields the *exact* number of symbols still needed.
+  kept as dense equations and merged with stalled LDPC rows (`fgraph::residual`)
+  into one unified residual solve via [`gfm`](https://crates.io/crates/gfm)
+  (`gfm::hybrid::Hybrid`). This resolves local stopping sets peeling cannot,
+  and yields the *exact* number of independent symbols still needed.
 
 The code is **systematic**: source symbols travel unchanged, so a clean path
 costs nothing to decode and the only unknowns are the symbols actually lost.
 The window is bounded by caller-supplied deadlines rather than a fixed block
 size, so the decoder never waits on a symbol that could no longer be useful.
 
-Steady-state encode and decode perform **no heap allocation**. That is tested,
-not asserted — `tests/zero_alloc.rs` counts allocations with a global allocator.
+The library builds under `#![no_std]` with `alloc`, enforces
+`#![forbid(unsafe_code)]`, and performs **no heap allocation** in steady-state
+encode and decode — verified by `tests/zero_alloc.rs` using a counting global
+allocator (see [`UNSAFE.md`](UNSAFE.md)).
 
 ## Status
 
-Not published to crates.io, and there are no plans to publish it there. Depend
-on it by git:
+Not published to crates.io (`publish = false`), and there are no plans to
+publish it there. Depend on it by git:
 
 ```toml
 [dependencies]
 mix-dpc = { git = "https://github.com/nanithefkuc/mix-dpc" }
 ```
 
-Requires Rust 1.89 or newer (edition 2024). GF(256) scalar arithmetic and
-runtime-dispatched kernels come from
-[`fff`](https://github.com/nanithefkuc/fff), pinned as a git dependency.
+Requires Rust `1.93` or newer (edition `2024`). GF(256) scalar arithmetic and
+runtime-dispatched byte/field kernels come from
+[`fgf`](https://crates.io/crates/fgf) (`=4.5.0`), online sparse peeling and
+residual bridging from [`fgraph`](https://github.com/nanithefkuc/fgraph)
+(`=0.1.0`), and unified GF(256) sparse-to-dense elimination from
+[`gfm`](https://crates.io/crates/gfm) (`=2.2.3`).
 
 ## Example
 
@@ -95,21 +102,40 @@ assert_eq!(dec.residual_deficiency(), 0);
 | Type | Role |
 | --- | --- |
 | `Config` | Geometry. Both peers must agree on it exactly; none of it travels on the wire. |
+| `ReceiverLimits` | Explicit live-span bounds (`max_live_vars`, `max_repair_span`, `max_pending_checks`, `pool_capacity`) for bounded streaming receivers (`with_limits`). |
 | `Encoder` / `Decoder` | The codec, driven symbol by symbol. |
-| `StreamSender` / `StreamReceiver` | Policy on top: when to emit repairs, when to request more, when to give up. |
+| `StreamSender` / `StreamReceiver` | Policy on top: when to emit repairs, when to request HARQ top-ups, and when to give up. |
 | `RepairHeader` / `HdpcHeader` | The metadata a repair symbol must carry. |
-| `ConfigError` | The only fallible thing here is construction. |
+| `ConfigError` | Parameter and receiver-limit validation errors on construction. |
+| `IngestError` / `IngestOutcome` | Checked ingestion, retirement, and query status (`Accepted`, `Duplicate`, `Retired`) and failure diagnostics. |
 
-Four things are worth knowing:
+Key points to know:
 
+- **Prefer checked `try_*` APIs for untrusted wire inputs:** Checked
+  ingestion, retirement, and query methods return `Result<IngestOutcome, IngestError>`
+  or `Result<_, IngestError>`. Preflight rejections (`InvalidHeader`,
+  `LiveSpanExceeded`, `IndexNotRepresentable`, `HorizonRegressed`) leave
+  receiver state untouched; algebraic contradictions return `Inconsistent` and
+  latch failure (`DecoderFailed`) until `Decoder::reset` is called. Legacy
+  unchecked methods preserve their signatures under a fail-safe failure-latching
+  policy rather than corrupting state or panicking on malformed headers.
+- **`ReceiverLimits` bounds memory:** `Decoder::new` and `StreamReceiver::new`
+  apply `ReceiverLimits::default_for(cfg)`; use `with_limits` to tighten or tune
+  live variable, repair-index, pending-check, and buffer-pool limits.
 - **`Decoder::drain_recovered`** tells you which indices just became
   deliverable, so a transport never has to poll `is_known` per index.
-- **`Decoder::residual_deficiency`** is exact, not a heuristic: it is
-  `|missing| − rank` over the combined LDPC+HDPC system. Because the HDPC layer
-  is MDS, *any* that many fresh symbols close the gap — which is what makes the
-  HARQ request in `RepairRequest` precise rather than speculative.
+- **`Decoder::residual_deficiency` and HARQ precision:** `residual_deficiency`
+  is exact (`|missing| - rank` over the combined LDPC+HDPC system). Within a
+  generation, HDPC parity is MDS over `gen_k + m` symbols (`gen_k + m <= 256`),
+  so fresh unsent repairs for that generation (`StreamSender::serve_nack`) supply
+  independent equations up to the generation's remaining `m` repairs while it
+  remains in `gen_retain`. Across multiple generations, `StreamReceiver::nacks`
+  distributes the exact global deficit across eligible in-deadline generations
+  (`RepairRequest { gen_id, deficiency }`) capped by each generation's
+  undetermined count rather than assuming repairs from one generation cover
+  missing symbols in another.
 - **`_into` variants** (`nacks_into`, `advance_into`,
-  `drain_completed_generations`) append into a caller-owned buffer, for loops
+  `drain_completed_generations`) append into a caller-owned buffer for loops
   that must not allocate.
 - **`ingest_source_owned`** takes the datagram's buffer instead of copying it;
   `take_recycled` hands a spent buffer back for reuse.
@@ -139,8 +165,8 @@ There is no default `Config`, on purpose: geometry is a channel-specific
 tradeoff, and a wrong default is worse than an explicit choice.
 
 As a starting point for a **bursty cellular link** (measured with
-`examples/sim_4g`, a Gilbert–Elliott channel at ~2.6% mean loss, mean burst ~8,
-30–100 ms RTT):
+`examples/sim_4g` on a Gilbert–Elliott channel at ~2.6% mean loss, mean burst ~8,
+with logical tick TTL/RTT budgets):
 
 ```rust
 use mix_dpc::Config;
@@ -157,8 +183,8 @@ let cfg = Config {
 ```
 
 Paired with an emission policy of ~1 LDPC repair per 8 source symbols and ~2
-proactive HDPC repairs per generation, with HARQ topping up the exact
-deficiency:
+proactive HDPC repairs per generation, with HARQ topping up the remaining
+deficiency on deficient generations:
 
 ```rust
 use mix_dpc::SenderPolicy;
@@ -166,7 +192,7 @@ use mix_dpc::SenderPolicy;
 let policy = SenderPolicy { ldpc_period: 8, proactive_hdpc: 2 };
 ```
 
-What the knobs do, and what the measurements showed:
+What the knobs do, and what the simulation showed:
 
 - `dc = 3` is the peeling sweet spot. Lower degrees cover too little; higher
   degrees make stopping sets more likely and cost more XOR work.
@@ -178,30 +204,41 @@ What the knobs do, and what the measurements showed:
   otherwise on your own channel.
 - The HDPC layer recovers **~95% of what LDPC alone misses** — residual drops
   from 1.09% to 0.05% at the geometry above.
-- At the overhead knee, ~0.2× overhead buys 99.98% in-deadline delivery, with
-  recovery latency equal to propagation: HARQ is rarely on the critical path.
-  Dropping to no proactive LDPC repairs costs an order of magnitude in residual
-  (0.11%) but only 0.07× overhead.
+- At the overhead knee, ~0.2× overhead buys 99.98% in-deadline delivery with
+  HARQ rarely on the critical path. Dropping proactive LDPC repairs reduces
+  overhead to ~0.07× at 0.11% residual.
 - `gen_retain` bounds sender memory at `gen_retain * m * symbol_len` bytes and
   sets how long a generation stays retransmittable — `gen_retain * stride`
-  source symbols after it opens. It must be at least
-  `gen_k.div_ceil(stride)`.
+  source symbols after it opens. It must be at least `gen_k.div_ceil(stride)`.
 
 Proactive rates are transport policy, not codec geometry: both peers must agree
 on `Config`, but the sender may change `SenderPolicy` freely.
 
 ## Feature flags
 
-- `internals` — exposes the LDPC, HDPC, solver and symbol-kernel layers for
-  benchmarking and experimentation. **Nothing behind it is stable.** The
-  `symbol` and `solver` benchmark groups require it.
+`default = ["std", "simd"]`
+
+| Feature | Default | Effect |
+| --- | --- | --- |
+| `std` | Yes | Forwards `std` support across `fgf`, `gfm`, and `fgraph` |
+| `simd` | Yes | Implies `std`; enables runtime-dispatched SIMD kernels via `fgf`, `gfm`, and `fgraph` |
+| `simd512` | No | Implies `simd`; forwards opt-in AVX-512 support to `fgf`, `gfm`, and `fgraph` |
+| `internals` | No | Exposes `mix_dpc::internals` for benchmarking and experimentation (**unstable**) |
+
+## Benchmarks
+
+See [`BENCHMARKS.md`](BENCHMARKS.md) for benchmark methodology and measured
+surfaces. Run benchmarks on a target compute host under CPU locking and
+`ETALE_CORE` pinning with `just bench`.
 
 ## Development
 
 ```sh
-cargo test                          # behaviour, wire format, allocation counts
-cargo test --features internals
-cargo bench --features internals    # criterion harness
+just doctor                   # verify Rust toolchain and helper tools
+just test                     # run full test suite (--all-features)
+just test tiers               # run across SIMD_BACKEND tiers (v4..scalar)
+just validate                 # lint, doc, feature matrix, examples, coverage >=95%
+just validate cross           # cross-check aarch64 and wasm32-wasip1 (no_std/simd128)
 cargo run --release --example sim_4g
 ```
 
@@ -219,4 +256,4 @@ Thank you to:
 
 ## License
 
-MIT.
+MIT; see [`LICENSE`](LICENSE).

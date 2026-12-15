@@ -79,11 +79,19 @@
 //!
 //! # Feature flags
 //!
-//! * `internals` — exposes the LDPC, HDPC, solver and symbol-kernel layers for
+//! * `std` (default) — enables `std` support across `fgf`, `gfm`, and `fgraph`.
+//! * `simd` (default, implies `std`) — enables runtime-dispatched SIMD kernels
+//!   via `fgf`, `gfm`, and `fgraph`.
+//! * `simd512` (implies `simd`) — enables opt-in AVX-512 dispatch where
+//!   available.
+//! * `internals` — exposes the LDPC, HDPC, and symbol-kernel layers for
 //!   benchmarking and experimentation. Nothing behind it is stable.
 
+#![no_std]
 #![forbid(unsafe_code)]
 #![warn(missing_docs, missing_debug_implementations)]
+
+extern crate alloc;
 
 pub mod codec;
 pub mod error;
@@ -99,8 +107,8 @@ pub mod internals;
 #[allow(missing_docs, missing_debug_implementations)]
 pub(crate) mod internals;
 
-pub use crate::codec::{Config, Decoder, Encoder, Footprint};
-pub use crate::error::ConfigError;
+pub use crate::codec::{Config, Decoder, Encoder, Footprint, ReceiverLimits};
+pub use crate::error::{ConfigError, IngestError, IngestOutcome};
 pub use crate::internals::ldpc::MAX_DC;
 pub use crate::packet::{HEADER_LEN_HDPC, HEADER_LEN_LDPC, HdpcHeader, RepairHeader};
 pub use crate::stream::{

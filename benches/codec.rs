@@ -4,7 +4,8 @@
 //!
 //! 1. `symbol/*`  — the GF(2)/GF(256) byte kernels everything else is built on.
 //! 2. `hdpc/*`    — encoder generation fold, the dominant sender cost.
-//! 3. `solver/*`  — the dense residual solve, the dominant receiver cost.
+//! 3. `solver/*`  — the unified GF(256) residual solve (`gfm::hybrid::Hybrid`),
+//!    the dominant receiver cost on stalls.
 //! 4. `stream/*`  — end-to-end ingest, clean path vs. burst-loss path. The gap
 //!    between these two is the headline latency number.
 //!
@@ -19,14 +20,15 @@ use criterion::BenchmarkId;
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use std::hint::black_box;
 
-use mix_dpc::HdpcHeader;
-use mix_dpc::RepairHeader;
+#[cfg(feature = "internals")]
+use fgf::Elem;
+#[cfg(feature = "internals")]
+use gfm::hybrid::{Hybrid, Solution};
 use mix_dpc::codec::{Config, Decoder, Encoder};
 #[cfg(feature = "internals")]
-use mix_dpc::internals::solver::{self, Row};
-#[cfg(feature = "internals")]
-use mix_dpc::internals::symbol::{scale_xor_into, xor_into};
+use mix_dpc::internals::symbol::{Gf8, scale_xor_into, xor_into};
 use mix_dpc::rng::SplitMix64;
+use mix_dpc::{HdpcHeader, RepairHeader};
 
 #[cfg(not(feature = "internals"))]
 fn bench_symbol(_: &mut Criterion) {}
@@ -88,10 +90,13 @@ fn bench_encode(c: &mut Criterion) {
 
     let sym = filled(3, SYMBOL_LEN);
     let mut enc = Encoder::new(cfg).unwrap();
+    let mut completed = Vec::with_capacity(4);
     g.bench_function("push_source", |b| {
         b.iter(|| {
             enc.push_source(black_box(&sym));
-            enc.take_completed_generations();
+            completed.clear();
+            enc.drain_completed_generations(&mut completed);
+            black_box(&completed);
         })
     });
 
@@ -100,7 +105,7 @@ fn bench_encode(c: &mut Criterion) {
     for _ in 0..cfg.window {
         enc.push_source(&sym);
     }
-    enc.take_completed_generations();
+    enc.drain_completed_generations(&mut completed);
     g.bench_function("emit_ldpc_repair", |b| {
         b.iter(|| black_box(enc.emit_ldpc_repair(black_box(&mut out))))
     });
@@ -112,61 +117,90 @@ fn bench_encode(c: &mut Criterion) {
 // 3. Residual solve
 // ---------------------------------------------------------------------------
 
-/// `(unknowns, per-row terms, per-row RHS)` — the owned backing for `Row`s.
 #[cfg(feature = "internals")]
-type Residual = (Vec<u64>, Vec<Vec<(u64, u8)>>, Vec<Vec<u8>>);
+type BinaryRows = Vec<(Vec<u32>, Vec<u8>)>;
+#[cfg(feature = "internals")]
+type FieldRows = Vec<(Vec<u32>, Vec<Elem<Gf8>>, Vec<u8>)>;
 
-/// A residual shaped like a real stall: `n` missing symbols covered by `n/2`
-/// sparse GF(2) LDPC rows (degree 3) and `n` dense GF(256) HDPC rows, so the
-/// system is solvable and the solver does full elimination work.
+/// A consistent, full-rank planted residual shaped like a real stall: `n`
+/// missing symbols covered by `n/2` sparse GF(2) LDPC rows (degree 3) and `n`
+/// dense Cauchy GF(256) HDPC rows so the solver performs full elimination and
+/// back-substitution.
 #[cfg(feature = "internals")]
-fn residual(n: usize) -> Residual {
-    let unknowns: Vec<u64> = (0..n as u64).collect();
+fn planted_residual(n: usize) -> (Vec<Vec<u8>>, BinaryRows, FieldRows) {
+    let planted: Vec<Vec<u8>> = (0..n)
+        .map(|i| filled(0xB0A7 ^ (i as u64), SYMBOL_LEN))
+        .collect();
     let mut rng = SplitMix64::new(0xB0A7);
-    let mut terms_all = Vec::new();
-    let mut rhs_all = Vec::new();
+    let mut ldpc_rows = Vec::with_capacity(n / 2);
+    let mut hdpc_rows = Vec::with_capacity(n);
 
     for _ in 0..n / 2 {
-        let mut terms = Vec::with_capacity(3);
-        while terms.len() < 3 {
-            let i = rng.below(n as u32) as u64;
-            if !terms.iter().any(|&(j, _)| j == i) {
-                terms.push((i, 1u8));
+        let mut support = Vec::with_capacity(3);
+        while support.len() < 3 {
+            let col = rng.below(n as u32);
+            if !support.contains(&col) {
+                support.push(col);
             }
         }
-        terms_all.push(terms);
-        rhs_all.push(filled(rng.next_u64(), SYMBOL_LEN));
+        support.sort_unstable();
+        let mut rhs = vec![0u8; SYMBOL_LEN];
+        for &col in &support {
+            xor_into(&mut rhs, &planted[col as usize]);
+        }
+        ldpc_rows.push((support, rhs));
     }
-    for _ in 0..n {
-        terms_all.push(
-            (0..n as u64)
-                .map(|i| (i, (rng.next_u64() % 255 + 1) as u8))
-                .collect(),
-        );
-        rhs_all.push(filled(rng.next_u64(), SYMBOL_LEN));
+
+    for r in 0..n {
+        let support: Vec<u32> = (0..n as u32).collect();
+        let mut coeffs = Vec::with_capacity(n);
+        let mut rhs = vec![0u8; SYMBOL_LEN];
+        for (col, src) in planted.iter().enumerate() {
+            let c = Elem::<Gf8>::from_raw((col as u8) ^ ((n + r) as u8)).inv();
+            scale_xor_into(&mut rhs, src, c.to_raw());
+            coeffs.push(c);
+        }
+        hdpc_rows.push((support, coeffs, rhs));
     }
-    (unknowns, terms_all, rhs_all)
+
+    (planted, ldpc_rows, hdpc_rows)
+}
+
+#[cfg(feature = "internals")]
+fn solve_planted(n: usize, ldpc_rows: &BinaryRows, hdpc_rows: &FieldRows) -> Solution<Gf8> {
+    let mut hybrid = Hybrid::<Gf8>::new(n, SYMBOL_LEN);
+    for (support, rhs) in ldpc_rows {
+        hybrid.push_binary_row(support, rhs);
+    }
+    for (support, coeffs, rhs) in hdpc_rows {
+        hybrid.push_deferred_field_row(support, coeffs, rhs);
+    }
+    hybrid
+        .solve()
+        .expect("planted residual fixture must remain consistent")
 }
 
 #[cfg(feature = "internals")]
 fn bench_solver(c: &mut Criterion) {
     let mut g = c.benchmark_group("solver");
-    // 4: a typical short burst. 12: the burst the baseline probe models.
+    // 4: a typical short burst. 12: a mid-generation burst.
     // 32: a whole generation lost, the worst case retirement still allows.
     for n in [4usize, 12, 32] {
-        let (unknowns, terms_all, rhs_all) = residual(n);
-        let rows: Vec<Row> = terms_all
-            .iter()
-            .zip(rhs_all.iter())
-            .map(|(terms, rhs)| Row { terms, rhs })
-            .collect();
+        let (planted, ldpc_rows, hdpc_rows) = planted_residual(n);
+        let check = solve_planted(n, &ldpc_rows, &hdpc_rows);
+        assert!(check.is_full_rank());
+        for (col, expected) in planted.iter().enumerate() {
+            assert!(check.is_determined(col));
+            assert_eq!(check.value(col), &expected[..]);
+        }
+
         g.throughput(Throughput::Elements(n as u64));
         g.bench_with_input(BenchmarkId::from_parameter(n), &n, |b, _| {
             b.iter(|| {
-                black_box(solver::solve(
-                    black_box(&unknowns),
-                    black_box(&rows),
-                    SYMBOL_LEN,
+                black_box(solve_planted(
+                    black_box(n),
+                    black_box(&ldpc_rows),
+                    black_box(&hdpc_rows),
                 ))
             })
         });
@@ -259,6 +293,7 @@ fn replay(e: &Encoded, lost: impl Fn(u64) -> bool) -> u64 {
             dec.retire_below(idx - RETIRE_LAG);
         }
     }
+    assert!(!dec.is_failed());
     black_box(dec.residual_deficiency());
     ingests
 }

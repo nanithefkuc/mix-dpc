@@ -1,4 +1,4 @@
-//! Wire-format regression guard for the `fff` dependency.
+//! Wire-format regression guard for the `fgf` dependency.
 //!
 //! Mix-DPC's encoder output is a wire format: both peers must agree on GF(256)
 //! arithmetic and on the Cauchy coefficient block. A dependency change that
@@ -9,12 +9,15 @@
 //! This checks the primitives against an independent implementation and pins
 //! fingerprints of real encoder output. The fingerprints must not move.
 
-use fff::gf8;
+use fgf::binary::{AES, Polynomial};
+use fgf::{Elem, FiniteField, ops};
 use mix_dpc::codec::{Config, Encoder};
 use mix_dpc::rng::SplitMix64;
 
+type Gf8 = FiniteField<2, 8, Polynomial<AES>>;
+
 /// GF(256) multiply from first principles: Russian-peasant reduction by the
-/// Rijndael polynomial 0x11B. Independent of anything `fff` does.
+/// Rijndael polynomial 0x11B. Independent of anything `fgf` does.
 fn ref_mul(mut a: u8, mut b: u8) -> u8 {
     let mut p = 0u8;
     for _ in 0..8 {
@@ -33,7 +36,7 @@ fn ref_mul(mut a: u8, mut b: u8) -> u8 {
 
 fn fnv(bytes: &[u8], h: &mut u64) {
     for &b in bytes {
-        *h ^= b as u64;
+        *h ^= u64::from(b);
         *h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
 }
@@ -43,22 +46,41 @@ const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 #[test]
 fn gf256_is_the_rijndael_field() {
     for a in 0..=255u8 {
+        let ea = Elem::<Gf8>::from_raw(a);
         for b in 0..=255u8 {
+            let eb = Elem::<Gf8>::from_raw(b);
             assert_eq!(
-                gf8::Elem(a).mul(gf8::Elem(b)).to_raw(),
+                ea.mul(eb).to_raw(),
                 ref_mul(a, b),
                 "mul({a},{b}) disagrees with the 0x11B field"
             );
         }
     }
     for a in 1..=255u8 {
+        let ea = Elem::<Gf8>::from_raw(a);
         assert_eq!(
-            gf8::Elem(a).mul(gf8::Elem(a).inv()).to_raw(),
+            ea.mul(ea.inv()).to_raw(),
             1,
             "inv({a}) is not a field inverse"
         );
     }
-    assert_eq!(gf8::Elem(0).inv().to_raw(), 0, "inv(0) must stay 0");
+    assert_eq!(
+        Elem::<Gf8>::from_raw(0).inv().to_raw(),
+        0,
+        "inv(0) must stay 0"
+    );
+
+    // Verify `fgf::ops::mul_add` matches scalar Rijndael 0x11B across a ragged
+    // SIMD + tail buffer length.
+    let src: Vec<u8> = (0..77u8).map(|i| i.wrapping_mul(29) ^ 0x5a).collect();
+    let base: Vec<u8> = (0..77u8).map(|i| i.wrapping_mul(19) ^ 0xa3).collect();
+    for c in [0u8, 1, 2, 0x53, 0xca, 0xff] {
+        let mut dst = base.clone();
+        ops::mul_add::<Gf8>(&mut dst, Elem::<Gf8>::from_raw(c), &src);
+        for (i, ((&d, &b), &s)) in dst.iter().zip(&base).zip(&src).enumerate() {
+            assert_eq!(d, b ^ ref_mul(c, s), "ops::mul_add byte {i} with c={c}");
+        }
+    }
 }
 
 /// The HDPC layer's coefficient convention is `1/(x+y)` with `X = {0..gen_k}`,
@@ -71,7 +93,7 @@ fn cauchy_block_is_one_over_x_plus_y() {
             for local in 0..gen_k {
                 for r in 0..m {
                     let sum = local as u8 ^ (gen_k + r) as u8;
-                    let c = gf8::Elem(sum).inv().to_raw();
+                    let c = Elem::<Gf8>::from_raw(sum).inv().to_raw();
                     assert_eq!(
                         ref_mul(c, sum),
                         1,

@@ -1,0 +1,998 @@
+pub mod mix_dpc
+pub mod mix_dpc::codec
+pub struct mix_dpc::codec::Config
+pub mix_dpc::codec::Config::dc: usize
+pub mix_dpc::codec::Config::gen_k: usize
+pub mix_dpc::codec::Config::gen_retain: usize
+pub mix_dpc::codec::Config::m: usize
+pub mix_dpc::codec::Config::stride: usize
+pub mix_dpc::codec::Config::symbol_len: usize
+pub mix_dpc::codec::Config::window: usize
+impl mix_dpc::codec::Config
+pub fn mix_dpc::codec::Config::validate(&self) -> core::result::Result<(), mix_dpc::error::ConfigError>
+impl core::clone::Clone for mix_dpc::codec::Config
+pub fn mix_dpc::codec::Config::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::codec::Config
+impl core::cmp::PartialEq for mix_dpc::codec::Config
+pub fn mix_dpc::codec::Config::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::codec::Config
+pub fn mix_dpc::codec::Config::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::codec::Config
+pub fn mix_dpc::codec::Config::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::codec::Config
+impl core::marker::StructuralPartialEq for mix_dpc::codec::Config
+impl core::marker::Freeze for mix_dpc::codec::Config
+impl core::marker::Send for mix_dpc::codec::Config
+impl core::marker::Sync for mix_dpc::codec::Config
+impl core::marker::Unpin for mix_dpc::codec::Config
+impl core::marker::UnsafeUnpin for mix_dpc::codec::Config
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::codec::Config
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::codec::Config
+pub struct mix_dpc::codec::Decoder
+impl mix_dpc::codec::Decoder
+pub fn mix_dpc::codec::Decoder::config(&self) -> mix_dpc::codec::Config
+pub fn mix_dpc::codec::Decoder::drain_recovered(&mut self) -> impl core::iter::traits::iterator::Iterator<Item = u64> + '_
+pub fn mix_dpc::codec::Decoder::footprint(&self) -> mix_dpc::codec::Footprint
+pub fn mix_dpc::codec::Decoder::get(&self, u64) -> core::option::Option<&[u8]>
+pub fn mix_dpc::codec::Decoder::ingest_hdpc_repair(&mut self, mix_dpc::packet::HdpcHeader, &[u8])
+pub fn mix_dpc::codec::Decoder::ingest_ldpc_repair(&mut self, mix_dpc::packet::RepairHeader, &[u8])
+pub fn mix_dpc::codec::Decoder::ingest_source(&mut self, u64, &[u8])
+pub fn mix_dpc::codec::Decoder::ingest_source_owned(&mut self, u64, alloc::vec::Vec<u8>)
+pub fn mix_dpc::codec::Decoder::is_failed(&self) -> bool
+pub fn mix_dpc::codec::Decoder::is_known(&self, u64) -> bool
+pub fn mix_dpc::codec::Decoder::limits(&self) -> mix_dpc::codec::ReceiverLimits
+pub fn mix_dpc::codec::Decoder::missing_in(&self, u64, u64) -> impl core::iter::traits::iterator::Iterator<Item = u64> + '_
+pub fn mix_dpc::codec::Decoder::new(mix_dpc::codec::Config) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+pub fn mix_dpc::codec::Decoder::reset(&mut self)
+pub fn mix_dpc::codec::Decoder::residual_deficiency(&mut self) -> usize
+pub fn mix_dpc::codec::Decoder::retire_below(&mut self, u64)
+pub fn mix_dpc::codec::Decoder::take_recycled(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
+pub fn mix_dpc::codec::Decoder::try_ingest_hdpc_repair(&mut self, mix_dpc::packet::HdpcHeader, &[u8]) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::codec::Decoder::try_ingest_ldpc_repair(&mut self, mix_dpc::packet::RepairHeader, &[u8]) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::codec::Decoder::try_ingest_source(&mut self, u64, &[u8]) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::codec::Decoder::try_ingest_source_owned(&mut self, u64, alloc::vec::Vec<u8>) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::codec::Decoder::try_residual_deficiency(&mut self) -> core::result::Result<usize, mix_dpc::error::IngestError>
+pub fn mix_dpc::codec::Decoder::try_retire_below(&mut self, u64) -> core::result::Result<(), mix_dpc::error::IngestError>
+pub fn mix_dpc::codec::Decoder::try_unresolved_indices(&mut self) -> core::result::Result<&[u64], mix_dpc::error::IngestError>
+pub fn mix_dpc::codec::Decoder::unresolved_indices(&mut self) -> &[u64]
+pub fn mix_dpc::codec::Decoder::with_limits(mix_dpc::codec::Config, mix_dpc::codec::ReceiverLimits) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+impl core::fmt::Debug for mix_dpc::codec::Decoder
+pub fn mix_dpc::codec::Decoder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for mix_dpc::codec::Decoder
+impl core::marker::Send for mix_dpc::codec::Decoder
+impl core::marker::Sync for mix_dpc::codec::Decoder
+impl core::marker::Unpin for mix_dpc::codec::Decoder
+impl core::marker::UnsafeUnpin for mix_dpc::codec::Decoder
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::codec::Decoder
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::codec::Decoder
+pub struct mix_dpc::codec::Encoder
+impl mix_dpc::codec::Encoder
+pub fn mix_dpc::codec::Encoder::config(&self) -> mix_dpc::codec::Config
+pub fn mix_dpc::codec::Encoder::drain_completed_generations(&mut self, &mut alloc::vec::Vec<u64>)
+pub fn mix_dpc::codec::Encoder::emit_ldpc_repair(&mut self, &mut [u8]) -> mix_dpc::packet::RepairHeader
+pub fn mix_dpc::codec::Encoder::hdpc_repair(&self, u64, usize) -> core::option::Option<&[u8]>
+pub fn mix_dpc::codec::Encoder::new(mix_dpc::codec::Config) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+pub fn mix_dpc::codec::Encoder::push_source(&mut self, &[u8]) -> u64
+pub fn mix_dpc::codec::Encoder::take_completed_generations(&mut self) -> alloc::vec::Vec<u64>
+impl core::fmt::Debug for mix_dpc::codec::Encoder
+pub fn mix_dpc::codec::Encoder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for mix_dpc::codec::Encoder
+impl core::marker::Send for mix_dpc::codec::Encoder
+impl core::marker::Sync for mix_dpc::codec::Encoder
+impl core::marker::Unpin for mix_dpc::codec::Encoder
+impl core::marker::UnsafeUnpin for mix_dpc::codec::Encoder
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::codec::Encoder
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::codec::Encoder
+#[non_exhaustive] pub struct mix_dpc::codec::Footprint
+pub mix_dpc::codec::Footprint::hdpc_rows: usize
+pub mix_dpc::codec::Footprint::known: usize
+pub mix_dpc::codec::Footprint::pending_repairs: usize
+impl core::clone::Clone for mix_dpc::codec::Footprint
+pub fn mix_dpc::codec::Footprint::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::codec::Footprint
+impl core::cmp::PartialEq for mix_dpc::codec::Footprint
+pub fn mix_dpc::codec::Footprint::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::codec::Footprint
+pub fn mix_dpc::codec::Footprint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for mix_dpc::codec::Footprint
+impl core::marker::StructuralPartialEq for mix_dpc::codec::Footprint
+impl core::marker::Freeze for mix_dpc::codec::Footprint
+impl core::marker::Send for mix_dpc::codec::Footprint
+impl core::marker::Sync for mix_dpc::codec::Footprint
+impl core::marker::Unpin for mix_dpc::codec::Footprint
+impl core::marker::UnsafeUnpin for mix_dpc::codec::Footprint
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::codec::Footprint
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::codec::Footprint
+pub struct mix_dpc::codec::ReceiverLimits
+pub mix_dpc::codec::ReceiverLimits::max_live_vars: usize
+pub mix_dpc::codec::ReceiverLimits::max_pending_checks: usize
+pub mix_dpc::codec::ReceiverLimits::max_repair_span: usize
+pub mix_dpc::codec::ReceiverLimits::pool_capacity: core::option::Option<usize>
+impl mix_dpc::codec::ReceiverLimits
+pub fn mix_dpc::codec::ReceiverLimits::default_for(mix_dpc::codec::Config) -> Self
+impl core::clone::Clone for mix_dpc::codec::ReceiverLimits
+pub fn mix_dpc::codec::ReceiverLimits::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::codec::ReceiverLimits
+impl core::cmp::PartialEq for mix_dpc::codec::ReceiverLimits
+pub fn mix_dpc::codec::ReceiverLimits::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::codec::ReceiverLimits
+pub fn mix_dpc::codec::ReceiverLimits::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::codec::ReceiverLimits
+pub fn mix_dpc::codec::ReceiverLimits::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::codec::ReceiverLimits
+impl core::marker::StructuralPartialEq for mix_dpc::codec::ReceiverLimits
+impl core::marker::Freeze for mix_dpc::codec::ReceiverLimits
+impl core::marker::Send for mix_dpc::codec::ReceiverLimits
+impl core::marker::Sync for mix_dpc::codec::ReceiverLimits
+impl core::marker::Unpin for mix_dpc::codec::ReceiverLimits
+impl core::marker::UnsafeUnpin for mix_dpc::codec::ReceiverLimits
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::codec::ReceiverLimits
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::codec::ReceiverLimits
+pub mod mix_dpc::error
+#[non_exhaustive] pub enum mix_dpc::error::ConfigError
+pub mix_dpc::error::ConfigError::CheckDegreeOutOfRange
+pub mix_dpc::error::ConfigError::CheckDegreeOutOfRange::dc: usize
+pub mix_dpc::error::ConfigError::CheckDegreeOutOfRange::max: usize
+pub mix_dpc::error::ConfigError::GenRetainTooSmall
+pub mix_dpc::error::ConfigError::GenRetainTooSmall::min: usize
+pub mix_dpc::error::ConfigError::GenRetainTooSmall::retain: usize
+pub mix_dpc::error::ConfigError::GenStrideOutOfRange
+pub mix_dpc::error::ConfigError::GenStrideOutOfRange::gen_k: usize
+pub mix_dpc::error::ConfigError::GenStrideOutOfRange::stride: usize
+pub mix_dpc::error::ConfigError::InvalidHdpcGeometry
+pub mix_dpc::error::ConfigError::InvalidHdpcGeometry::gen_k: usize
+pub mix_dpc::error::ConfigError::InvalidHdpcGeometry::m: usize
+pub mix_dpc::error::ConfigError::LimitNotRepresentable
+pub mix_dpc::error::ConfigError::LimitNotRepresentable::field: &'static str
+pub mix_dpc::error::ConfigError::LimitNotRepresentable::value: usize
+pub mix_dpc::error::ConfigError::ZeroLiveLimit
+pub mix_dpc::error::ConfigError::ZeroLiveLimit::field: &'static str
+pub mix_dpc::error::ConfigError::ZeroSymbolLen
+pub mix_dpc::error::ConfigError::ZeroWindowWidth
+impl core::clone::Clone for mix_dpc::error::ConfigError
+pub fn mix_dpc::error::ConfigError::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::error::ConfigError
+impl core::cmp::PartialEq for mix_dpc::error::ConfigError
+pub fn mix_dpc::error::ConfigError::eq(&self, &Self) -> bool
+impl core::error::Error for mix_dpc::error::ConfigError
+impl core::fmt::Debug for mix_dpc::error::ConfigError
+pub fn mix_dpc::error::ConfigError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for mix_dpc::error::ConfigError
+pub fn mix_dpc::error::ConfigError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for mix_dpc::error::ConfigError
+impl core::marker::Freeze for mix_dpc::error::ConfigError
+impl core::marker::Send for mix_dpc::error::ConfigError
+impl core::marker::Sync for mix_dpc::error::ConfigError
+impl core::marker::Unpin for mix_dpc::error::ConfigError
+impl core::marker::UnsafeUnpin for mix_dpc::error::ConfigError
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::error::ConfigError
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::error::ConfigError
+#[non_exhaustive] pub enum mix_dpc::error::IngestError
+pub mix_dpc::error::IngestError::DecoderFailed
+pub mix_dpc::error::IngestError::HorizonRegressed
+pub mix_dpc::error::IngestError::HorizonRegressed::floor: u64
+pub mix_dpc::error::IngestError::HorizonRegressed::horizon: u64
+pub mix_dpc::error::IngestError::Inconsistent
+pub mix_dpc::error::IngestError::IndexNotRepresentable
+pub mix_dpc::error::IngestError::IndexNotRepresentable::index: u64
+pub mix_dpc::error::IngestError::InvalidHeader
+pub mix_dpc::error::IngestError::LiveSpanExceeded
+pub mix_dpc::error::IngestError::LiveSpanExceeded::index: u64
+pub mix_dpc::error::IngestError::LiveSpanExceeded::limit: usize
+pub mix_dpc::error::IngestError::LiveSpanExceeded::required: u64
+impl core::clone::Clone for mix_dpc::error::IngestError
+pub fn mix_dpc::error::IngestError::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::error::IngestError
+impl core::cmp::PartialEq for mix_dpc::error::IngestError
+pub fn mix_dpc::error::IngestError::eq(&self, &Self) -> bool
+impl core::error::Error for mix_dpc::error::IngestError
+impl core::fmt::Debug for mix_dpc::error::IngestError
+pub fn mix_dpc::error::IngestError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for mix_dpc::error::IngestError
+pub fn mix_dpc::error::IngestError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for mix_dpc::error::IngestError
+impl core::marker::Freeze for mix_dpc::error::IngestError
+impl core::marker::Send for mix_dpc::error::IngestError
+impl core::marker::Sync for mix_dpc::error::IngestError
+impl core::marker::Unpin for mix_dpc::error::IngestError
+impl core::marker::UnsafeUnpin for mix_dpc::error::IngestError
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::error::IngestError
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::error::IngestError
+pub enum mix_dpc::error::IngestOutcome
+pub mix_dpc::error::IngestOutcome::Accepted
+pub mix_dpc::error::IngestOutcome::Duplicate
+pub mix_dpc::error::IngestOutcome::Retired
+impl core::clone::Clone for mix_dpc::error::IngestOutcome
+pub fn mix_dpc::error::IngestOutcome::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::error::IngestOutcome
+impl core::cmp::PartialEq for mix_dpc::error::IngestOutcome
+pub fn mix_dpc::error::IngestOutcome::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::error::IngestOutcome
+pub fn mix_dpc::error::IngestOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::error::IngestOutcome
+pub fn mix_dpc::error::IngestOutcome::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::error::IngestOutcome
+impl core::marker::StructuralPartialEq for mix_dpc::error::IngestOutcome
+impl core::marker::Freeze for mix_dpc::error::IngestOutcome
+impl core::marker::Send for mix_dpc::error::IngestOutcome
+impl core::marker::Sync for mix_dpc::error::IngestOutcome
+impl core::marker::Unpin for mix_dpc::error::IngestOutcome
+impl core::marker::UnsafeUnpin for mix_dpc::error::IngestOutcome
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::error::IngestOutcome
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::error::IngestOutcome
+pub mod mix_dpc::internals
+pub mod mix_dpc::internals::hdpc
+pub struct mix_dpc::internals::hdpc::GenLayout
+pub mix_dpc::internals::hdpc::GenLayout::gen_k: usize
+pub mix_dpc::internals::hdpc::GenLayout::stride: usize
+impl mix_dpc::internals::hdpc::GenLayout
+pub fn mix_dpc::internals::hdpc::GenLayout::base(&self, u64) -> u64
+pub fn mix_dpc::internals::hdpc::GenLayout::for_each_gen(&self, u64, impl core::ops::function::FnMut(u64, usize))
+pub fn mix_dpc::internals::hdpc::GenLayout::last_index(&self, u64) -> u64
+impl core::clone::Clone for mix_dpc::internals::hdpc::GenLayout
+pub fn mix_dpc::internals::hdpc::GenLayout::clone(&self) -> Self
+impl core::fmt::Debug for mix_dpc::internals::hdpc::GenLayout
+pub fn mix_dpc::internals::hdpc::GenLayout::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for mix_dpc::internals::hdpc::GenLayout
+impl core::marker::Freeze for mix_dpc::internals::hdpc::GenLayout
+impl core::marker::Send for mix_dpc::internals::hdpc::GenLayout
+impl core::marker::Sync for mix_dpc::internals::hdpc::GenLayout
+impl core::marker::Unpin for mix_dpc::internals::hdpc::GenLayout
+impl core::marker::UnsafeUnpin for mix_dpc::internals::hdpc::GenLayout
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::internals::hdpc::GenLayout
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::internals::hdpc::GenLayout
+pub struct mix_dpc::internals::hdpc::HdpcEncoder
+impl mix_dpc::internals::hdpc::HdpcEncoder
+pub fn mix_dpc::internals::hdpc::HdpcEncoder::drain_completed_into(&mut self, &mut alloc::vec::Vec<u64>)
+pub fn mix_dpc::internals::hdpc::HdpcEncoder::new(usize, usize, usize, usize, usize) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+pub fn mix_dpc::internals::hdpc::HdpcEncoder::push_source(&mut self, u64, &[u8])
+pub fn mix_dpc::internals::hdpc::HdpcEncoder::repair(&self, u64, usize) -> core::option::Option<&[u8]>
+impl core::marker::Freeze for mix_dpc::internals::hdpc::HdpcEncoder
+impl core::marker::Send for mix_dpc::internals::hdpc::HdpcEncoder
+impl core::marker::Sync for mix_dpc::internals::hdpc::HdpcEncoder
+impl core::marker::Unpin for mix_dpc::internals::hdpc::HdpcEncoder
+impl core::marker::UnsafeUnpin for mix_dpc::internals::hdpc::HdpcEncoder
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::internals::hdpc::HdpcEncoder
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::internals::hdpc::HdpcEncoder
+pub struct mix_dpc::internals::hdpc::HdpcRow<'a>
+pub mix_dpc::internals::hdpc::HdpcRow::base: u64
+pub mix_dpc::internals::hdpc::HdpcRow::gen_id: u64
+pub mix_dpc::internals::hdpc::HdpcRow::r: usize
+pub mix_dpc::internals::hdpc::HdpcRow::rhs: &'a [u8]
+impl mix_dpc::internals::hdpc::HdpcRow<'_>
+pub fn mix_dpc::internals::hdpc::HdpcRow<'_>::is_spent(&self) -> bool
+pub fn mix_dpc::internals::hdpc::HdpcRow<'_>::remaining(&self) -> usize
+pub fn mix_dpc::internals::hdpc::HdpcRow<'_>::terms(&self) -> impl core::iter::traits::iterator::Iterator<Item = (u64, fgf::field::Elem<mix_dpc::internals::symbol::Gf8>)> + '_
+impl core::fmt::Debug for mix_dpc::internals::hdpc::HdpcRow<'_>
+pub fn mix_dpc::internals::hdpc::HdpcRow<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Freeze for mix_dpc::internals::hdpc::HdpcRow<'a>
+impl<'a> core::marker::Send for mix_dpc::internals::hdpc::HdpcRow<'a>
+impl<'a> core::marker::Sync for mix_dpc::internals::hdpc::HdpcRow<'a>
+impl<'a> core::marker::Unpin for mix_dpc::internals::hdpc::HdpcRow<'a>
+impl<'a> core::marker::UnsafeUnpin for mix_dpc::internals::hdpc::HdpcRow<'a>
+impl<'a> core::panic::unwind_safe::RefUnwindSafe for mix_dpc::internals::hdpc::HdpcRow<'a>
+impl<'a> core::panic::unwind_safe::UnwindSafe for mix_dpc::internals::hdpc::HdpcRow<'a>
+pub struct mix_dpc::internals::hdpc::HdpcRowStore
+impl mix_dpc::internals::hdpc::HdpcRowStore
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::active_len(&self) -> usize
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::eligible_rows(&self, u64, u64) -> impl core::iter::traits::iterator::Iterator<Item = mix_dpc::internals::hdpc::HdpcRow<'_>>
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::gen_k(&self) -> usize
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::is_empty(&self) -> bool
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::is_empty_store(&self) -> bool
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::len(&self) -> usize
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::m(&self) -> usize
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::new(usize, usize, usize, usize, core::option::Option<usize>) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::pool_capacity(&self) -> usize
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::push(&mut self, u64, usize, &[u8]) -> mix_dpc::error::IngestOutcome
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::reduce<'a>(&mut self, u64, u64, impl core::ops::function::Fn(u64) -> core::option::Option<&'a [u8]>) -> core::result::Result<(), mix_dpc::error::IngestError>
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::reset(&mut self)
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::retire_below(&mut self, u64)
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::rows(&self) -> impl core::iter::traits::iterator::Iterator<Item = mix_dpc::internals::hdpc::HdpcRow<'_>>
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::stride(&self) -> usize
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::symbol_len(&self) -> usize
+impl core::fmt::Debug for mix_dpc::internals::hdpc::HdpcRowStore
+pub fn mix_dpc::internals::hdpc::HdpcRowStore::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for mix_dpc::internals::hdpc::HdpcRowStore
+impl core::marker::Send for mix_dpc::internals::hdpc::HdpcRowStore
+impl core::marker::Sync for mix_dpc::internals::hdpc::HdpcRowStore
+impl core::marker::Unpin for mix_dpc::internals::hdpc::HdpcRowStore
+impl core::marker::UnsafeUnpin for mix_dpc::internals::hdpc::HdpcRowStore
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::internals::hdpc::HdpcRowStore
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::internals::hdpc::HdpcRowStore
+pub const fn mix_dpc::internals::hdpc::min_gen_retain(usize, usize) -> usize
+pub mod mix_dpc::internals::ldpc
+pub struct mix_dpc::internals::ldpc::LdpcDecoder
+impl mix_dpc::internals::ldpc::LdpcDecoder
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::drain_recovered_into(&mut self, &mut alloc::vec::Vec<u64>)
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::get(&self, u64) -> core::option::Option<&[u8]>
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::has_unresolved(&self) -> bool
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::is_known(&self, u64) -> bool
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::known_count(&self) -> usize
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::learn_determined(&mut self, &fgraph::residual::adapter::ResidualScratch<fgraph::weight::Unit>, &gfm::hybrid::solve::Solution<mix_dpc::internals::symbol::Gf8>) -> core::result::Result<usize, fgraph::error::GraphError>
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::new(usize, usize, usize, mix_dpc::codec::ReceiverLimits) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::pending_repairs(&self) -> usize
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::push_repair(&mut self, mix_dpc::packet::RepairHeader, &[u8]) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::push_source(&mut self, u64, &[u8]) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::push_source_owned(&mut self, u64, alloc::vec::Vec<u8>) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::reset(&mut self)
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::residual_into<'a>(&'a self, &'a mut fgraph::residual::adapter::ResidualScratch<fgraph::weight::Unit>, &fgraph::peel::set::VariableSet) -> core::result::Result<fgraph::residual::adapter::ResidualView<'a, fgraph::weight::Bits, fgraph::weight::Unit>, fgraph::error::GraphError>
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::retire_below(&mut self, u64) -> core::result::Result<(), mix_dpc::error::IngestError>
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::take_recycled(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::unresolved_count(&self) -> usize
+impl core::fmt::Debug for mix_dpc::internals::ldpc::LdpcDecoder
+pub fn mix_dpc::internals::ldpc::LdpcDecoder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for mix_dpc::internals::ldpc::LdpcDecoder
+impl core::marker::Send for mix_dpc::internals::ldpc::LdpcDecoder
+impl core::marker::Sync for mix_dpc::internals::ldpc::LdpcDecoder
+impl core::marker::Unpin for mix_dpc::internals::ldpc::LdpcDecoder
+impl core::marker::UnsafeUnpin for mix_dpc::internals::ldpc::LdpcDecoder
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::internals::ldpc::LdpcDecoder
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::internals::ldpc::LdpcDecoder
+pub struct mix_dpc::internals::ldpc::LdpcEncoder
+impl mix_dpc::internals::ldpc::LdpcEncoder
+pub fn mix_dpc::internals::ldpc::LdpcEncoder::emit_repair(&mut self, &mut [u8]) -> mix_dpc::packet::RepairHeader
+pub fn mix_dpc::internals::ldpc::LdpcEncoder::new(usize, usize, usize) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+pub fn mix_dpc::internals::ldpc::LdpcEncoder::push_source(&mut self, &[u8]) -> u64
+impl core::marker::Freeze for mix_dpc::internals::ldpc::LdpcEncoder
+impl core::marker::Send for mix_dpc::internals::ldpc::LdpcEncoder
+impl core::marker::Sync for mix_dpc::internals::ldpc::LdpcEncoder
+impl core::marker::Unpin for mix_dpc::internals::ldpc::LdpcEncoder
+impl core::marker::UnsafeUnpin for mix_dpc::internals::ldpc::LdpcEncoder
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::internals::ldpc::LdpcEncoder
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::internals::ldpc::LdpcEncoder
+pub struct mix_dpc::internals::ldpc::RepairHeader
+pub mix_dpc::internals::ldpc::RepairHeader::repair_index: u64
+pub mix_dpc::internals::ldpc::RepairHeader::window_base: u64
+pub mix_dpc::internals::ldpc::RepairHeader::window_span: u32
+impl mix_dpc::packet::RepairHeader
+pub fn mix_dpc::packet::RepairHeader::read(&[u8; 20]) -> Self
+pub fn mix_dpc::packet::RepairHeader::to_bytes(self) -> [u8; 20]
+pub fn mix_dpc::packet::RepairHeader::write(&self, &mut [u8; 20])
+impl core::clone::Clone for mix_dpc::packet::RepairHeader
+pub fn mix_dpc::packet::RepairHeader::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::packet::RepairHeader
+impl core::cmp::PartialEq for mix_dpc::packet::RepairHeader
+pub fn mix_dpc::packet::RepairHeader::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::packet::RepairHeader
+pub fn mix_dpc::packet::RepairHeader::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::packet::RepairHeader
+pub fn mix_dpc::packet::RepairHeader::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::packet::RepairHeader
+impl core::marker::StructuralPartialEq for mix_dpc::packet::RepairHeader
+impl core::marker::Freeze for mix_dpc::packet::RepairHeader
+impl core::marker::Send for mix_dpc::packet::RepairHeader
+impl core::marker::Sync for mix_dpc::packet::RepairHeader
+impl core::marker::Unpin for mix_dpc::packet::RepairHeader
+impl core::marker::UnsafeUnpin for mix_dpc::packet::RepairHeader
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::packet::RepairHeader
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::packet::RepairHeader
+pub const mix_dpc::internals::ldpc::MAX_DC: usize
+pub mod mix_dpc::internals::symbol
+pub fn mix_dpc::internals::symbol::scale_inplace(&mut [u8], u8)
+pub fn mix_dpc::internals::symbol::scale_xor_into(&mut [u8], &[u8], u8)
+pub fn mix_dpc::internals::symbol::scale_xor_rows(&mut [u8], usize, &[fgf::field::Elem<mix_dpc::internals::symbol::Gf8>], &[u8])
+pub fn mix_dpc::internals::symbol::xor_into(&mut [u8], &[u8])
+pub type mix_dpc::internals::symbol::Gf8 = fgf::field::finite_field::FiniteField<2, 8, fgf::field::binary::poly::Polynomial<AES>>
+pub mod mix_dpc::packet
+pub struct mix_dpc::packet::HdpcHeader
+pub mix_dpc::packet::HdpcHeader::gen_id: u64
+pub mix_dpc::packet::HdpcHeader::repair_local: u16
+impl mix_dpc::packet::HdpcHeader
+pub fn mix_dpc::packet::HdpcHeader::read(&[u8; 10]) -> Self
+pub fn mix_dpc::packet::HdpcHeader::to_bytes(self) -> [u8; 10]
+pub fn mix_dpc::packet::HdpcHeader::write(&self, &mut [u8; 10])
+impl core::clone::Clone for mix_dpc::packet::HdpcHeader
+pub fn mix_dpc::packet::HdpcHeader::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::packet::HdpcHeader
+impl core::cmp::PartialEq for mix_dpc::packet::HdpcHeader
+pub fn mix_dpc::packet::HdpcHeader::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::packet::HdpcHeader
+pub fn mix_dpc::packet::HdpcHeader::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::packet::HdpcHeader
+pub fn mix_dpc::packet::HdpcHeader::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::packet::HdpcHeader
+impl core::marker::StructuralPartialEq for mix_dpc::packet::HdpcHeader
+impl core::marker::Freeze for mix_dpc::packet::HdpcHeader
+impl core::marker::Send for mix_dpc::packet::HdpcHeader
+impl core::marker::Sync for mix_dpc::packet::HdpcHeader
+impl core::marker::Unpin for mix_dpc::packet::HdpcHeader
+impl core::marker::UnsafeUnpin for mix_dpc::packet::HdpcHeader
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::packet::HdpcHeader
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::packet::HdpcHeader
+pub struct mix_dpc::packet::RepairHeader
+pub mix_dpc::packet::RepairHeader::repair_index: u64
+pub mix_dpc::packet::RepairHeader::window_base: u64
+pub mix_dpc::packet::RepairHeader::window_span: u32
+impl mix_dpc::packet::RepairHeader
+pub fn mix_dpc::packet::RepairHeader::read(&[u8; 20]) -> Self
+pub fn mix_dpc::packet::RepairHeader::to_bytes(self) -> [u8; 20]
+pub fn mix_dpc::packet::RepairHeader::write(&self, &mut [u8; 20])
+impl core::clone::Clone for mix_dpc::packet::RepairHeader
+pub fn mix_dpc::packet::RepairHeader::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::packet::RepairHeader
+impl core::cmp::PartialEq for mix_dpc::packet::RepairHeader
+pub fn mix_dpc::packet::RepairHeader::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::packet::RepairHeader
+pub fn mix_dpc::packet::RepairHeader::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::packet::RepairHeader
+pub fn mix_dpc::packet::RepairHeader::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::packet::RepairHeader
+impl core::marker::StructuralPartialEq for mix_dpc::packet::RepairHeader
+impl core::marker::Freeze for mix_dpc::packet::RepairHeader
+impl core::marker::Send for mix_dpc::packet::RepairHeader
+impl core::marker::Sync for mix_dpc::packet::RepairHeader
+impl core::marker::Unpin for mix_dpc::packet::RepairHeader
+impl core::marker::UnsafeUnpin for mix_dpc::packet::RepairHeader
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::packet::RepairHeader
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::packet::RepairHeader
+pub const mix_dpc::packet::HEADER_LEN_HDPC: usize
+pub const mix_dpc::packet::HEADER_LEN_LDPC: usize
+pub mod mix_dpc::rng
+pub struct mix_dpc::rng::SplitMix64(_)
+impl mix_dpc::rng::SplitMix64
+pub fn mix_dpc::rng::SplitMix64::below(&mut self, u32) -> u32
+pub fn mix_dpc::rng::SplitMix64::new(u64) -> Self
+pub fn mix_dpc::rng::SplitMix64::next_u64(&mut self) -> u64
+impl core::clone::Clone for mix_dpc::rng::SplitMix64
+pub fn mix_dpc::rng::SplitMix64::clone(&self) -> Self
+impl core::fmt::Debug for mix_dpc::rng::SplitMix64
+pub fn mix_dpc::rng::SplitMix64::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for mix_dpc::rng::SplitMix64
+impl core::marker::Send for mix_dpc::rng::SplitMix64
+impl core::marker::Sync for mix_dpc::rng::SplitMix64
+impl core::marker::Unpin for mix_dpc::rng::SplitMix64
+impl core::marker::UnsafeUnpin for mix_dpc::rng::SplitMix64
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::rng::SplitMix64
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::rng::SplitMix64
+pub mod mix_dpc::stream
+pub enum mix_dpc::stream::Emission
+pub mix_dpc::stream::Emission::Hdpc(mix_dpc::packet::HdpcHeader)
+pub mix_dpc::stream::Emission::Ldpc(mix_dpc::packet::RepairHeader)
+impl core::clone::Clone for mix_dpc::stream::Emission
+pub fn mix_dpc::stream::Emission::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::stream::Emission
+impl core::cmp::PartialEq for mix_dpc::stream::Emission
+pub fn mix_dpc::stream::Emission::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::stream::Emission
+pub fn mix_dpc::stream::Emission::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::stream::Emission
+pub fn mix_dpc::stream::Emission::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::stream::Emission
+impl core::marker::StructuralPartialEq for mix_dpc::stream::Emission
+impl core::marker::Freeze for mix_dpc::stream::Emission
+impl core::marker::Send for mix_dpc::stream::Emission
+impl core::marker::Sync for mix_dpc::stream::Emission
+impl core::marker::Unpin for mix_dpc::stream::Emission
+impl core::marker::UnsafeUnpin for mix_dpc::stream::Emission
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::stream::Emission
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::stream::Emission
+pub struct mix_dpc::stream::RepairRequest
+pub mix_dpc::stream::RepairRequest::deficiency: usize
+pub mix_dpc::stream::RepairRequest::gen_id: u64
+impl core::clone::Clone for mix_dpc::stream::RepairRequest
+pub fn mix_dpc::stream::RepairRequest::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::stream::RepairRequest
+impl core::cmp::PartialEq for mix_dpc::stream::RepairRequest
+pub fn mix_dpc::stream::RepairRequest::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::stream::RepairRequest
+pub fn mix_dpc::stream::RepairRequest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::stream::RepairRequest
+pub fn mix_dpc::stream::RepairRequest::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::stream::RepairRequest
+impl core::marker::StructuralPartialEq for mix_dpc::stream::RepairRequest
+impl core::marker::Freeze for mix_dpc::stream::RepairRequest
+impl core::marker::Send for mix_dpc::stream::RepairRequest
+impl core::marker::Sync for mix_dpc::stream::RepairRequest
+impl core::marker::Unpin for mix_dpc::stream::RepairRequest
+impl core::marker::UnsafeUnpin for mix_dpc::stream::RepairRequest
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::stream::RepairRequest
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::stream::RepairRequest
+pub struct mix_dpc::stream::SenderPolicy
+pub mix_dpc::stream::SenderPolicy::ldpc_period: usize
+pub mix_dpc::stream::SenderPolicy::proactive_hdpc: usize
+impl core::clone::Clone for mix_dpc::stream::SenderPolicy
+pub fn mix_dpc::stream::SenderPolicy::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::stream::SenderPolicy
+impl core::cmp::PartialEq for mix_dpc::stream::SenderPolicy
+pub fn mix_dpc::stream::SenderPolicy::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::stream::SenderPolicy
+pub fn mix_dpc::stream::SenderPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::stream::SenderPolicy
+pub fn mix_dpc::stream::SenderPolicy::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::stream::SenderPolicy
+impl core::marker::StructuralPartialEq for mix_dpc::stream::SenderPolicy
+impl core::marker::Freeze for mix_dpc::stream::SenderPolicy
+impl core::marker::Send for mix_dpc::stream::SenderPolicy
+impl core::marker::Sync for mix_dpc::stream::SenderPolicy
+impl core::marker::Unpin for mix_dpc::stream::SenderPolicy
+impl core::marker::UnsafeUnpin for mix_dpc::stream::SenderPolicy
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::stream::SenderPolicy
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::stream::SenderPolicy
+pub struct mix_dpc::stream::StreamConfig
+pub mix_dpc::stream::StreamConfig::mix: mix_dpc::codec::Config
+pub mix_dpc::stream::StreamConfig::rtt_ticks: u64
+pub mix_dpc::stream::StreamConfig::ttl_ticks: u64
+impl core::clone::Clone for mix_dpc::stream::StreamConfig
+pub fn mix_dpc::stream::StreamConfig::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::stream::StreamConfig
+impl core::cmp::PartialEq for mix_dpc::stream::StreamConfig
+pub fn mix_dpc::stream::StreamConfig::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::stream::StreamConfig
+pub fn mix_dpc::stream::StreamConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::stream::StreamConfig
+pub fn mix_dpc::stream::StreamConfig::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::stream::StreamConfig
+impl core::marker::StructuralPartialEq for mix_dpc::stream::StreamConfig
+impl core::marker::Freeze for mix_dpc::stream::StreamConfig
+impl core::marker::Send for mix_dpc::stream::StreamConfig
+impl core::marker::Sync for mix_dpc::stream::StreamConfig
+impl core::marker::Unpin for mix_dpc::stream::StreamConfig
+impl core::marker::UnsafeUnpin for mix_dpc::stream::StreamConfig
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::stream::StreamConfig
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::stream::StreamConfig
+pub struct mix_dpc::stream::StreamReceiver
+impl mix_dpc::stream::StreamReceiver
+pub fn mix_dpc::stream::StreamReceiver::advance(&mut self, u64) -> alloc::vec::Vec<u64>
+pub fn mix_dpc::stream::StreamReceiver::advance_into(&mut self, u64, &mut alloc::vec::Vec<u64>)
+pub fn mix_dpc::stream::StreamReceiver::drain_recovered(&mut self) -> impl core::iter::traits::iterator::Iterator<Item = u64> + '_
+pub fn mix_dpc::stream::StreamReceiver::footprint(&self) -> mix_dpc::codec::Footprint
+pub fn mix_dpc::stream::StreamReceiver::get(&self, u64) -> core::option::Option<&[u8]>
+pub fn mix_dpc::stream::StreamReceiver::ingest_hdpc_repair(&mut self, mix_dpc::packet::HdpcHeader, &[u8])
+pub fn mix_dpc::stream::StreamReceiver::ingest_ldpc_repair(&mut self, mix_dpc::packet::RepairHeader, &[u8])
+pub fn mix_dpc::stream::StreamReceiver::ingest_source(&mut self, u64, &[u8], u64)
+pub fn mix_dpc::stream::StreamReceiver::ingest_source_owned(&mut self, u64, alloc::vec::Vec<u8>, u64)
+pub fn mix_dpc::stream::StreamReceiver::is_failed(&self) -> bool
+pub fn mix_dpc::stream::StreamReceiver::is_known(&self, u64) -> bool
+pub fn mix_dpc::stream::StreamReceiver::limits(&self) -> mix_dpc::codec::ReceiverLimits
+pub fn mix_dpc::stream::StreamReceiver::nacks(&mut self, u64) -> alloc::vec::Vec<mix_dpc::stream::RepairRequest>
+pub fn mix_dpc::stream::StreamReceiver::nacks_into(&mut self, u64, &mut alloc::vec::Vec<mix_dpc::stream::RepairRequest>)
+pub fn mix_dpc::stream::StreamReceiver::new(mix_dpc::stream::StreamConfig) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+pub fn mix_dpc::stream::StreamReceiver::reset(&mut self)
+pub fn mix_dpc::stream::StreamReceiver::residual_deficiency(&mut self) -> usize
+pub fn mix_dpc::stream::StreamReceiver::retired_below(&self) -> u64
+pub fn mix_dpc::stream::StreamReceiver::take_recycled(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
+pub fn mix_dpc::stream::StreamReceiver::try_ingest_hdpc_repair(&mut self, mix_dpc::packet::HdpcHeader, &[u8]) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::stream::StreamReceiver::try_ingest_ldpc_repair(&mut self, mix_dpc::packet::RepairHeader, &[u8]) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::stream::StreamReceiver::try_ingest_source(&mut self, u64, &[u8], u64) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::stream::StreamReceiver::try_ingest_source_owned(&mut self, u64, alloc::vec::Vec<u8>, u64) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::stream::StreamReceiver::try_residual_deficiency(&mut self) -> core::result::Result<usize, mix_dpc::error::IngestError>
+pub fn mix_dpc::stream::StreamReceiver::try_unresolved_indices(&mut self) -> core::result::Result<&[u64], mix_dpc::error::IngestError>
+pub fn mix_dpc::stream::StreamReceiver::with_limits(mix_dpc::stream::StreamConfig, mix_dpc::codec::ReceiverLimits) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+impl core::fmt::Debug for mix_dpc::stream::StreamReceiver
+pub fn mix_dpc::stream::StreamReceiver::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for mix_dpc::stream::StreamReceiver
+impl core::marker::Send for mix_dpc::stream::StreamReceiver
+impl core::marker::Sync for mix_dpc::stream::StreamReceiver
+impl core::marker::Unpin for mix_dpc::stream::StreamReceiver
+impl core::marker::UnsafeUnpin for mix_dpc::stream::StreamReceiver
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::stream::StreamReceiver
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::stream::StreamReceiver
+pub struct mix_dpc::stream::StreamSender
+impl mix_dpc::stream::StreamSender
+pub fn mix_dpc::stream::StreamSender::config(&self) -> mix_dpc::codec::Config
+pub fn mix_dpc::stream::StreamSender::emit_pending(&mut self, impl core::ops::function::FnMut(mix_dpc::stream::Emission, &[u8]))
+pub fn mix_dpc::stream::StreamSender::new(mix_dpc::codec::Config, mix_dpc::stream::SenderPolicy) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+pub fn mix_dpc::stream::StreamSender::policy(&self) -> mix_dpc::stream::SenderPolicy
+pub fn mix_dpc::stream::StreamSender::push_source(&mut self, &[u8]) -> u64
+pub fn mix_dpc::stream::StreamSender::serve_nack(&mut self, mix_dpc::stream::RepairRequest, impl core::ops::function::FnMut(mix_dpc::stream::Emission, &[u8]))
+impl core::fmt::Debug for mix_dpc::stream::StreamSender
+pub fn mix_dpc::stream::StreamSender::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for mix_dpc::stream::StreamSender
+impl core::marker::Send for mix_dpc::stream::StreamSender
+impl core::marker::Sync for mix_dpc::stream::StreamSender
+impl core::marker::Unpin for mix_dpc::stream::StreamSender
+impl core::marker::UnsafeUnpin for mix_dpc::stream::StreamSender
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::stream::StreamSender
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::stream::StreamSender
+#[non_exhaustive] pub enum mix_dpc::ConfigError
+pub mix_dpc::ConfigError::CheckDegreeOutOfRange
+pub mix_dpc::ConfigError::CheckDegreeOutOfRange::dc: usize
+pub mix_dpc::ConfigError::CheckDegreeOutOfRange::max: usize
+pub mix_dpc::ConfigError::GenRetainTooSmall
+pub mix_dpc::ConfigError::GenRetainTooSmall::min: usize
+pub mix_dpc::ConfigError::GenRetainTooSmall::retain: usize
+pub mix_dpc::ConfigError::GenStrideOutOfRange
+pub mix_dpc::ConfigError::GenStrideOutOfRange::gen_k: usize
+pub mix_dpc::ConfigError::GenStrideOutOfRange::stride: usize
+pub mix_dpc::ConfigError::InvalidHdpcGeometry
+pub mix_dpc::ConfigError::InvalidHdpcGeometry::gen_k: usize
+pub mix_dpc::ConfigError::InvalidHdpcGeometry::m: usize
+pub mix_dpc::ConfigError::LimitNotRepresentable
+pub mix_dpc::ConfigError::LimitNotRepresentable::field: &'static str
+pub mix_dpc::ConfigError::LimitNotRepresentable::value: usize
+pub mix_dpc::ConfigError::ZeroLiveLimit
+pub mix_dpc::ConfigError::ZeroLiveLimit::field: &'static str
+pub mix_dpc::ConfigError::ZeroSymbolLen
+pub mix_dpc::ConfigError::ZeroWindowWidth
+impl core::clone::Clone for mix_dpc::error::ConfigError
+pub fn mix_dpc::error::ConfigError::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::error::ConfigError
+impl core::cmp::PartialEq for mix_dpc::error::ConfigError
+pub fn mix_dpc::error::ConfigError::eq(&self, &Self) -> bool
+impl core::error::Error for mix_dpc::error::ConfigError
+impl core::fmt::Debug for mix_dpc::error::ConfigError
+pub fn mix_dpc::error::ConfigError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for mix_dpc::error::ConfigError
+pub fn mix_dpc::error::ConfigError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for mix_dpc::error::ConfigError
+impl core::marker::Freeze for mix_dpc::error::ConfigError
+impl core::marker::Send for mix_dpc::error::ConfigError
+impl core::marker::Sync for mix_dpc::error::ConfigError
+impl core::marker::Unpin for mix_dpc::error::ConfigError
+impl core::marker::UnsafeUnpin for mix_dpc::error::ConfigError
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::error::ConfigError
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::error::ConfigError
+pub enum mix_dpc::Emission
+pub mix_dpc::Emission::Hdpc(mix_dpc::packet::HdpcHeader)
+pub mix_dpc::Emission::Ldpc(mix_dpc::packet::RepairHeader)
+impl core::clone::Clone for mix_dpc::stream::Emission
+pub fn mix_dpc::stream::Emission::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::stream::Emission
+impl core::cmp::PartialEq for mix_dpc::stream::Emission
+pub fn mix_dpc::stream::Emission::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::stream::Emission
+pub fn mix_dpc::stream::Emission::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::stream::Emission
+pub fn mix_dpc::stream::Emission::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::stream::Emission
+impl core::marker::StructuralPartialEq for mix_dpc::stream::Emission
+impl core::marker::Freeze for mix_dpc::stream::Emission
+impl core::marker::Send for mix_dpc::stream::Emission
+impl core::marker::Sync for mix_dpc::stream::Emission
+impl core::marker::Unpin for mix_dpc::stream::Emission
+impl core::marker::UnsafeUnpin for mix_dpc::stream::Emission
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::stream::Emission
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::stream::Emission
+#[non_exhaustive] pub enum mix_dpc::IngestError
+pub mix_dpc::IngestError::DecoderFailed
+pub mix_dpc::IngestError::HorizonRegressed
+pub mix_dpc::IngestError::HorizonRegressed::floor: u64
+pub mix_dpc::IngestError::HorizonRegressed::horizon: u64
+pub mix_dpc::IngestError::Inconsistent
+pub mix_dpc::IngestError::IndexNotRepresentable
+pub mix_dpc::IngestError::IndexNotRepresentable::index: u64
+pub mix_dpc::IngestError::InvalidHeader
+pub mix_dpc::IngestError::LiveSpanExceeded
+pub mix_dpc::IngestError::LiveSpanExceeded::index: u64
+pub mix_dpc::IngestError::LiveSpanExceeded::limit: usize
+pub mix_dpc::IngestError::LiveSpanExceeded::required: u64
+impl core::clone::Clone for mix_dpc::error::IngestError
+pub fn mix_dpc::error::IngestError::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::error::IngestError
+impl core::cmp::PartialEq for mix_dpc::error::IngestError
+pub fn mix_dpc::error::IngestError::eq(&self, &Self) -> bool
+impl core::error::Error for mix_dpc::error::IngestError
+impl core::fmt::Debug for mix_dpc::error::IngestError
+pub fn mix_dpc::error::IngestError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for mix_dpc::error::IngestError
+pub fn mix_dpc::error::IngestError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for mix_dpc::error::IngestError
+impl core::marker::Freeze for mix_dpc::error::IngestError
+impl core::marker::Send for mix_dpc::error::IngestError
+impl core::marker::Sync for mix_dpc::error::IngestError
+impl core::marker::Unpin for mix_dpc::error::IngestError
+impl core::marker::UnsafeUnpin for mix_dpc::error::IngestError
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::error::IngestError
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::error::IngestError
+pub enum mix_dpc::IngestOutcome
+pub mix_dpc::IngestOutcome::Accepted
+pub mix_dpc::IngestOutcome::Duplicate
+pub mix_dpc::IngestOutcome::Retired
+impl core::clone::Clone for mix_dpc::error::IngestOutcome
+pub fn mix_dpc::error::IngestOutcome::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::error::IngestOutcome
+impl core::cmp::PartialEq for mix_dpc::error::IngestOutcome
+pub fn mix_dpc::error::IngestOutcome::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::error::IngestOutcome
+pub fn mix_dpc::error::IngestOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::error::IngestOutcome
+pub fn mix_dpc::error::IngestOutcome::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::error::IngestOutcome
+impl core::marker::StructuralPartialEq for mix_dpc::error::IngestOutcome
+impl core::marker::Freeze for mix_dpc::error::IngestOutcome
+impl core::marker::Send for mix_dpc::error::IngestOutcome
+impl core::marker::Sync for mix_dpc::error::IngestOutcome
+impl core::marker::Unpin for mix_dpc::error::IngestOutcome
+impl core::marker::UnsafeUnpin for mix_dpc::error::IngestOutcome
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::error::IngestOutcome
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::error::IngestOutcome
+pub struct mix_dpc::Config
+pub mix_dpc::Config::dc: usize
+pub mix_dpc::Config::gen_k: usize
+pub mix_dpc::Config::gen_retain: usize
+pub mix_dpc::Config::m: usize
+pub mix_dpc::Config::stride: usize
+pub mix_dpc::Config::symbol_len: usize
+pub mix_dpc::Config::window: usize
+impl mix_dpc::codec::Config
+pub fn mix_dpc::codec::Config::validate(&self) -> core::result::Result<(), mix_dpc::error::ConfigError>
+impl core::clone::Clone for mix_dpc::codec::Config
+pub fn mix_dpc::codec::Config::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::codec::Config
+impl core::cmp::PartialEq for mix_dpc::codec::Config
+pub fn mix_dpc::codec::Config::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::codec::Config
+pub fn mix_dpc::codec::Config::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::codec::Config
+pub fn mix_dpc::codec::Config::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::codec::Config
+impl core::marker::StructuralPartialEq for mix_dpc::codec::Config
+impl core::marker::Freeze for mix_dpc::codec::Config
+impl core::marker::Send for mix_dpc::codec::Config
+impl core::marker::Sync for mix_dpc::codec::Config
+impl core::marker::Unpin for mix_dpc::codec::Config
+impl core::marker::UnsafeUnpin for mix_dpc::codec::Config
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::codec::Config
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::codec::Config
+pub struct mix_dpc::Decoder
+impl mix_dpc::codec::Decoder
+pub fn mix_dpc::codec::Decoder::config(&self) -> mix_dpc::codec::Config
+pub fn mix_dpc::codec::Decoder::drain_recovered(&mut self) -> impl core::iter::traits::iterator::Iterator<Item = u64> + '_
+pub fn mix_dpc::codec::Decoder::footprint(&self) -> mix_dpc::codec::Footprint
+pub fn mix_dpc::codec::Decoder::get(&self, u64) -> core::option::Option<&[u8]>
+pub fn mix_dpc::codec::Decoder::ingest_hdpc_repair(&mut self, mix_dpc::packet::HdpcHeader, &[u8])
+pub fn mix_dpc::codec::Decoder::ingest_ldpc_repair(&mut self, mix_dpc::packet::RepairHeader, &[u8])
+pub fn mix_dpc::codec::Decoder::ingest_source(&mut self, u64, &[u8])
+pub fn mix_dpc::codec::Decoder::ingest_source_owned(&mut self, u64, alloc::vec::Vec<u8>)
+pub fn mix_dpc::codec::Decoder::is_failed(&self) -> bool
+pub fn mix_dpc::codec::Decoder::is_known(&self, u64) -> bool
+pub fn mix_dpc::codec::Decoder::limits(&self) -> mix_dpc::codec::ReceiverLimits
+pub fn mix_dpc::codec::Decoder::missing_in(&self, u64, u64) -> impl core::iter::traits::iterator::Iterator<Item = u64> + '_
+pub fn mix_dpc::codec::Decoder::new(mix_dpc::codec::Config) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+pub fn mix_dpc::codec::Decoder::reset(&mut self)
+pub fn mix_dpc::codec::Decoder::residual_deficiency(&mut self) -> usize
+pub fn mix_dpc::codec::Decoder::retire_below(&mut self, u64)
+pub fn mix_dpc::codec::Decoder::take_recycled(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
+pub fn mix_dpc::codec::Decoder::try_ingest_hdpc_repair(&mut self, mix_dpc::packet::HdpcHeader, &[u8]) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::codec::Decoder::try_ingest_ldpc_repair(&mut self, mix_dpc::packet::RepairHeader, &[u8]) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::codec::Decoder::try_ingest_source(&mut self, u64, &[u8]) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::codec::Decoder::try_ingest_source_owned(&mut self, u64, alloc::vec::Vec<u8>) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::codec::Decoder::try_residual_deficiency(&mut self) -> core::result::Result<usize, mix_dpc::error::IngestError>
+pub fn mix_dpc::codec::Decoder::try_retire_below(&mut self, u64) -> core::result::Result<(), mix_dpc::error::IngestError>
+pub fn mix_dpc::codec::Decoder::try_unresolved_indices(&mut self) -> core::result::Result<&[u64], mix_dpc::error::IngestError>
+pub fn mix_dpc::codec::Decoder::unresolved_indices(&mut self) -> &[u64]
+pub fn mix_dpc::codec::Decoder::with_limits(mix_dpc::codec::Config, mix_dpc::codec::ReceiverLimits) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+impl core::fmt::Debug for mix_dpc::codec::Decoder
+pub fn mix_dpc::codec::Decoder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for mix_dpc::codec::Decoder
+impl core::marker::Send for mix_dpc::codec::Decoder
+impl core::marker::Sync for mix_dpc::codec::Decoder
+impl core::marker::Unpin for mix_dpc::codec::Decoder
+impl core::marker::UnsafeUnpin for mix_dpc::codec::Decoder
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::codec::Decoder
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::codec::Decoder
+pub struct mix_dpc::Encoder
+impl mix_dpc::codec::Encoder
+pub fn mix_dpc::codec::Encoder::config(&self) -> mix_dpc::codec::Config
+pub fn mix_dpc::codec::Encoder::drain_completed_generations(&mut self, &mut alloc::vec::Vec<u64>)
+pub fn mix_dpc::codec::Encoder::emit_ldpc_repair(&mut self, &mut [u8]) -> mix_dpc::packet::RepairHeader
+pub fn mix_dpc::codec::Encoder::hdpc_repair(&self, u64, usize) -> core::option::Option<&[u8]>
+pub fn mix_dpc::codec::Encoder::new(mix_dpc::codec::Config) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+pub fn mix_dpc::codec::Encoder::push_source(&mut self, &[u8]) -> u64
+pub fn mix_dpc::codec::Encoder::take_completed_generations(&mut self) -> alloc::vec::Vec<u64>
+impl core::fmt::Debug for mix_dpc::codec::Encoder
+pub fn mix_dpc::codec::Encoder::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for mix_dpc::codec::Encoder
+impl core::marker::Send for mix_dpc::codec::Encoder
+impl core::marker::Sync for mix_dpc::codec::Encoder
+impl core::marker::Unpin for mix_dpc::codec::Encoder
+impl core::marker::UnsafeUnpin for mix_dpc::codec::Encoder
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::codec::Encoder
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::codec::Encoder
+#[non_exhaustive] pub struct mix_dpc::Footprint
+pub mix_dpc::Footprint::hdpc_rows: usize
+pub mix_dpc::Footprint::known: usize
+pub mix_dpc::Footprint::pending_repairs: usize
+impl core::clone::Clone for mix_dpc::codec::Footprint
+pub fn mix_dpc::codec::Footprint::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::codec::Footprint
+impl core::cmp::PartialEq for mix_dpc::codec::Footprint
+pub fn mix_dpc::codec::Footprint::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::codec::Footprint
+pub fn mix_dpc::codec::Footprint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for mix_dpc::codec::Footprint
+impl core::marker::StructuralPartialEq for mix_dpc::codec::Footprint
+impl core::marker::Freeze for mix_dpc::codec::Footprint
+impl core::marker::Send for mix_dpc::codec::Footprint
+impl core::marker::Sync for mix_dpc::codec::Footprint
+impl core::marker::Unpin for mix_dpc::codec::Footprint
+impl core::marker::UnsafeUnpin for mix_dpc::codec::Footprint
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::codec::Footprint
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::codec::Footprint
+pub struct mix_dpc::HdpcHeader
+pub mix_dpc::HdpcHeader::gen_id: u64
+pub mix_dpc::HdpcHeader::repair_local: u16
+impl mix_dpc::packet::HdpcHeader
+pub fn mix_dpc::packet::HdpcHeader::read(&[u8; 10]) -> Self
+pub fn mix_dpc::packet::HdpcHeader::to_bytes(self) -> [u8; 10]
+pub fn mix_dpc::packet::HdpcHeader::write(&self, &mut [u8; 10])
+impl core::clone::Clone for mix_dpc::packet::HdpcHeader
+pub fn mix_dpc::packet::HdpcHeader::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::packet::HdpcHeader
+impl core::cmp::PartialEq for mix_dpc::packet::HdpcHeader
+pub fn mix_dpc::packet::HdpcHeader::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::packet::HdpcHeader
+pub fn mix_dpc::packet::HdpcHeader::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::packet::HdpcHeader
+pub fn mix_dpc::packet::HdpcHeader::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::packet::HdpcHeader
+impl core::marker::StructuralPartialEq for mix_dpc::packet::HdpcHeader
+impl core::marker::Freeze for mix_dpc::packet::HdpcHeader
+impl core::marker::Send for mix_dpc::packet::HdpcHeader
+impl core::marker::Sync for mix_dpc::packet::HdpcHeader
+impl core::marker::Unpin for mix_dpc::packet::HdpcHeader
+impl core::marker::UnsafeUnpin for mix_dpc::packet::HdpcHeader
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::packet::HdpcHeader
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::packet::HdpcHeader
+pub struct mix_dpc::ReceiverLimits
+pub mix_dpc::ReceiverLimits::max_live_vars: usize
+pub mix_dpc::ReceiverLimits::max_pending_checks: usize
+pub mix_dpc::ReceiverLimits::max_repair_span: usize
+pub mix_dpc::ReceiverLimits::pool_capacity: core::option::Option<usize>
+impl mix_dpc::codec::ReceiverLimits
+pub fn mix_dpc::codec::ReceiverLimits::default_for(mix_dpc::codec::Config) -> Self
+impl core::clone::Clone for mix_dpc::codec::ReceiverLimits
+pub fn mix_dpc::codec::ReceiverLimits::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::codec::ReceiverLimits
+impl core::cmp::PartialEq for mix_dpc::codec::ReceiverLimits
+pub fn mix_dpc::codec::ReceiverLimits::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::codec::ReceiverLimits
+pub fn mix_dpc::codec::ReceiverLimits::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::codec::ReceiverLimits
+pub fn mix_dpc::codec::ReceiverLimits::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::codec::ReceiverLimits
+impl core::marker::StructuralPartialEq for mix_dpc::codec::ReceiverLimits
+impl core::marker::Freeze for mix_dpc::codec::ReceiverLimits
+impl core::marker::Send for mix_dpc::codec::ReceiverLimits
+impl core::marker::Sync for mix_dpc::codec::ReceiverLimits
+impl core::marker::Unpin for mix_dpc::codec::ReceiverLimits
+impl core::marker::UnsafeUnpin for mix_dpc::codec::ReceiverLimits
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::codec::ReceiverLimits
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::codec::ReceiverLimits
+pub struct mix_dpc::RepairHeader
+pub mix_dpc::RepairHeader::repair_index: u64
+pub mix_dpc::RepairHeader::window_base: u64
+pub mix_dpc::RepairHeader::window_span: u32
+impl mix_dpc::packet::RepairHeader
+pub fn mix_dpc::packet::RepairHeader::read(&[u8; 20]) -> Self
+pub fn mix_dpc::packet::RepairHeader::to_bytes(self) -> [u8; 20]
+pub fn mix_dpc::packet::RepairHeader::write(&self, &mut [u8; 20])
+impl core::clone::Clone for mix_dpc::packet::RepairHeader
+pub fn mix_dpc::packet::RepairHeader::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::packet::RepairHeader
+impl core::cmp::PartialEq for mix_dpc::packet::RepairHeader
+pub fn mix_dpc::packet::RepairHeader::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::packet::RepairHeader
+pub fn mix_dpc::packet::RepairHeader::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::packet::RepairHeader
+pub fn mix_dpc::packet::RepairHeader::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::packet::RepairHeader
+impl core::marker::StructuralPartialEq for mix_dpc::packet::RepairHeader
+impl core::marker::Freeze for mix_dpc::packet::RepairHeader
+impl core::marker::Send for mix_dpc::packet::RepairHeader
+impl core::marker::Sync for mix_dpc::packet::RepairHeader
+impl core::marker::Unpin for mix_dpc::packet::RepairHeader
+impl core::marker::UnsafeUnpin for mix_dpc::packet::RepairHeader
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::packet::RepairHeader
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::packet::RepairHeader
+pub struct mix_dpc::RepairRequest
+pub mix_dpc::RepairRequest::deficiency: usize
+pub mix_dpc::RepairRequest::gen_id: u64
+impl core::clone::Clone for mix_dpc::stream::RepairRequest
+pub fn mix_dpc::stream::RepairRequest::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::stream::RepairRequest
+impl core::cmp::PartialEq for mix_dpc::stream::RepairRequest
+pub fn mix_dpc::stream::RepairRequest::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::stream::RepairRequest
+pub fn mix_dpc::stream::RepairRequest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::stream::RepairRequest
+pub fn mix_dpc::stream::RepairRequest::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::stream::RepairRequest
+impl core::marker::StructuralPartialEq for mix_dpc::stream::RepairRequest
+impl core::marker::Freeze for mix_dpc::stream::RepairRequest
+impl core::marker::Send for mix_dpc::stream::RepairRequest
+impl core::marker::Sync for mix_dpc::stream::RepairRequest
+impl core::marker::Unpin for mix_dpc::stream::RepairRequest
+impl core::marker::UnsafeUnpin for mix_dpc::stream::RepairRequest
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::stream::RepairRequest
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::stream::RepairRequest
+pub struct mix_dpc::SenderPolicy
+pub mix_dpc::SenderPolicy::ldpc_period: usize
+pub mix_dpc::SenderPolicy::proactive_hdpc: usize
+impl core::clone::Clone for mix_dpc::stream::SenderPolicy
+pub fn mix_dpc::stream::SenderPolicy::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::stream::SenderPolicy
+impl core::cmp::PartialEq for mix_dpc::stream::SenderPolicy
+pub fn mix_dpc::stream::SenderPolicy::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::stream::SenderPolicy
+pub fn mix_dpc::stream::SenderPolicy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::stream::SenderPolicy
+pub fn mix_dpc::stream::SenderPolicy::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::stream::SenderPolicy
+impl core::marker::StructuralPartialEq for mix_dpc::stream::SenderPolicy
+impl core::marker::Freeze for mix_dpc::stream::SenderPolicy
+impl core::marker::Send for mix_dpc::stream::SenderPolicy
+impl core::marker::Sync for mix_dpc::stream::SenderPolicy
+impl core::marker::Unpin for mix_dpc::stream::SenderPolicy
+impl core::marker::UnsafeUnpin for mix_dpc::stream::SenderPolicy
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::stream::SenderPolicy
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::stream::SenderPolicy
+pub struct mix_dpc::StreamConfig
+pub mix_dpc::StreamConfig::mix: mix_dpc::codec::Config
+pub mix_dpc::StreamConfig::rtt_ticks: u64
+pub mix_dpc::StreamConfig::ttl_ticks: u64
+impl core::clone::Clone for mix_dpc::stream::StreamConfig
+pub fn mix_dpc::stream::StreamConfig::clone(&self) -> Self
+impl core::cmp::Eq for mix_dpc::stream::StreamConfig
+impl core::cmp::PartialEq for mix_dpc::stream::StreamConfig
+pub fn mix_dpc::stream::StreamConfig::eq(&self, &Self) -> bool
+impl core::fmt::Debug for mix_dpc::stream::StreamConfig
+pub fn mix_dpc::stream::StreamConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for mix_dpc::stream::StreamConfig
+pub fn mix_dpc::stream::StreamConfig::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for mix_dpc::stream::StreamConfig
+impl core::marker::StructuralPartialEq for mix_dpc::stream::StreamConfig
+impl core::marker::Freeze for mix_dpc::stream::StreamConfig
+impl core::marker::Send for mix_dpc::stream::StreamConfig
+impl core::marker::Sync for mix_dpc::stream::StreamConfig
+impl core::marker::Unpin for mix_dpc::stream::StreamConfig
+impl core::marker::UnsafeUnpin for mix_dpc::stream::StreamConfig
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::stream::StreamConfig
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::stream::StreamConfig
+pub struct mix_dpc::StreamReceiver
+impl mix_dpc::stream::StreamReceiver
+pub fn mix_dpc::stream::StreamReceiver::advance(&mut self, u64) -> alloc::vec::Vec<u64>
+pub fn mix_dpc::stream::StreamReceiver::advance_into(&mut self, u64, &mut alloc::vec::Vec<u64>)
+pub fn mix_dpc::stream::StreamReceiver::drain_recovered(&mut self) -> impl core::iter::traits::iterator::Iterator<Item = u64> + '_
+pub fn mix_dpc::stream::StreamReceiver::footprint(&self) -> mix_dpc::codec::Footprint
+pub fn mix_dpc::stream::StreamReceiver::get(&self, u64) -> core::option::Option<&[u8]>
+pub fn mix_dpc::stream::StreamReceiver::ingest_hdpc_repair(&mut self, mix_dpc::packet::HdpcHeader, &[u8])
+pub fn mix_dpc::stream::StreamReceiver::ingest_ldpc_repair(&mut self, mix_dpc::packet::RepairHeader, &[u8])
+pub fn mix_dpc::stream::StreamReceiver::ingest_source(&mut self, u64, &[u8], u64)
+pub fn mix_dpc::stream::StreamReceiver::ingest_source_owned(&mut self, u64, alloc::vec::Vec<u8>, u64)
+pub fn mix_dpc::stream::StreamReceiver::is_failed(&self) -> bool
+pub fn mix_dpc::stream::StreamReceiver::is_known(&self, u64) -> bool
+pub fn mix_dpc::stream::StreamReceiver::limits(&self) -> mix_dpc::codec::ReceiverLimits
+pub fn mix_dpc::stream::StreamReceiver::nacks(&mut self, u64) -> alloc::vec::Vec<mix_dpc::stream::RepairRequest>
+pub fn mix_dpc::stream::StreamReceiver::nacks_into(&mut self, u64, &mut alloc::vec::Vec<mix_dpc::stream::RepairRequest>)
+pub fn mix_dpc::stream::StreamReceiver::new(mix_dpc::stream::StreamConfig) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+pub fn mix_dpc::stream::StreamReceiver::reset(&mut self)
+pub fn mix_dpc::stream::StreamReceiver::residual_deficiency(&mut self) -> usize
+pub fn mix_dpc::stream::StreamReceiver::retired_below(&self) -> u64
+pub fn mix_dpc::stream::StreamReceiver::take_recycled(&mut self) -> core::option::Option<alloc::vec::Vec<u8>>
+pub fn mix_dpc::stream::StreamReceiver::try_ingest_hdpc_repair(&mut self, mix_dpc::packet::HdpcHeader, &[u8]) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::stream::StreamReceiver::try_ingest_ldpc_repair(&mut self, mix_dpc::packet::RepairHeader, &[u8]) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::stream::StreamReceiver::try_ingest_source(&mut self, u64, &[u8], u64) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::stream::StreamReceiver::try_ingest_source_owned(&mut self, u64, alloc::vec::Vec<u8>, u64) -> core::result::Result<mix_dpc::error::IngestOutcome, mix_dpc::error::IngestError>
+pub fn mix_dpc::stream::StreamReceiver::try_residual_deficiency(&mut self) -> core::result::Result<usize, mix_dpc::error::IngestError>
+pub fn mix_dpc::stream::StreamReceiver::try_unresolved_indices(&mut self) -> core::result::Result<&[u64], mix_dpc::error::IngestError>
+pub fn mix_dpc::stream::StreamReceiver::with_limits(mix_dpc::stream::StreamConfig, mix_dpc::codec::ReceiverLimits) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+impl core::fmt::Debug for mix_dpc::stream::StreamReceiver
+pub fn mix_dpc::stream::StreamReceiver::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for mix_dpc::stream::StreamReceiver
+impl core::marker::Send for mix_dpc::stream::StreamReceiver
+impl core::marker::Sync for mix_dpc::stream::StreamReceiver
+impl core::marker::Unpin for mix_dpc::stream::StreamReceiver
+impl core::marker::UnsafeUnpin for mix_dpc::stream::StreamReceiver
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::stream::StreamReceiver
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::stream::StreamReceiver
+pub struct mix_dpc::StreamSender
+impl mix_dpc::stream::StreamSender
+pub fn mix_dpc::stream::StreamSender::config(&self) -> mix_dpc::codec::Config
+pub fn mix_dpc::stream::StreamSender::emit_pending(&mut self, impl core::ops::function::FnMut(mix_dpc::stream::Emission, &[u8]))
+pub fn mix_dpc::stream::StreamSender::new(mix_dpc::codec::Config, mix_dpc::stream::SenderPolicy) -> core::result::Result<Self, mix_dpc::error::ConfigError>
+pub fn mix_dpc::stream::StreamSender::policy(&self) -> mix_dpc::stream::SenderPolicy
+pub fn mix_dpc::stream::StreamSender::push_source(&mut self, &[u8]) -> u64
+pub fn mix_dpc::stream::StreamSender::serve_nack(&mut self, mix_dpc::stream::RepairRequest, impl core::ops::function::FnMut(mix_dpc::stream::Emission, &[u8]))
+impl core::fmt::Debug for mix_dpc::stream::StreamSender
+pub fn mix_dpc::stream::StreamSender::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for mix_dpc::stream::StreamSender
+impl core::marker::Send for mix_dpc::stream::StreamSender
+impl core::marker::Sync for mix_dpc::stream::StreamSender
+impl core::marker::Unpin for mix_dpc::stream::StreamSender
+impl core::marker::UnsafeUnpin for mix_dpc::stream::StreamSender
+impl core::panic::unwind_safe::RefUnwindSafe for mix_dpc::stream::StreamSender
+impl core::panic::unwind_safe::UnwindSafe for mix_dpc::stream::StreamSender
+pub const mix_dpc::HEADER_LEN_HDPC: usize
+pub const mix_dpc::HEADER_LEN_LDPC: usize
+pub const mix_dpc::MAX_DC: usize

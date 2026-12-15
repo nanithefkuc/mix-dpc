@@ -7,12 +7,16 @@
 //! still XOR ([`xor_into`]); [`scale_xor_into`] and [`scale_inplace`] provide
 //! scalar multiplication.
 //!
-//! The kernels are [`fff::ops`]'s safe, runtime-dispatched implementations
+//! The kernels are [`fgf::ops`]'s safe, runtime-dispatched implementations
 //! (AVX-512 / GFNI / AVX2 / SSSE3 / NEON / Wasm SIMD, scalar fallback).
-//! Backend selection is cached process-wide by `fff`; this crate does not carry
+//! Backend selection is cached process-wide by `fgf`; this crate does not carry
 //! a second `unsafe` SIMD implementation.
 
-use fff::{Gf8, gf8, ops};
+use fgf::binary::{AES, Polynomial};
+use fgf::{Elem, FiniteField, ops};
+
+/// GF(2^8) under the Rijndael / AES reduction polynomial `0x11B`.
+pub type Gf8 = FiniteField<2, 8, Polynomial<AES>>;
 
 /// XOR `src` into `dst` in place: `dst ^= src`.
 ///
@@ -24,16 +28,17 @@ pub fn xor_into(dst: &mut [u8], src: &[u8]) {
 }
 
 /// `dst ^= c * src` over GF(256) (scaled add-into). Equal lengths.
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
 #[inline]
 pub fn scale_xor_into(dst: &mut [u8], src: &[u8], c: u8) {
     debug_assert_eq!(dst.len(), src.len(), "scale_xor_into: length mismatch");
-    ops::mul_add::<Gf8>(dst, gf8::Elem(c), src);
+    ops::mul_add::<Gf8>(dst, Elem::<Gf8>::from_raw(c), src);
 }
 
 /// Fan one source into contiguous GF(256) rows:
 /// `rows[r] ^= coeffs[r] * src`.
 #[inline]
-pub fn scale_xor_rows(rows: &mut [u8], row_len: usize, coeffs: &[gf8::Elem], src: &[u8]) {
+pub fn scale_xor_rows(rows: &mut [u8], row_len: usize, coeffs: &[Elem<Gf8>], src: &[u8]) {
     ops::mul_add_scatter::<Gf8>(rows, row_len, coeffs, src);
 }
 
@@ -41,17 +46,20 @@ pub fn scale_xor_rows(rows: &mut [u8], row_len: usize, coeffs: &[gf8::Elem], src
 ///
 /// The dispatched kernel handles the in-place operation without aliasing a
 /// separate source buffer.
+#[cfg_attr(not(feature = "internals"), allow(dead_code))]
 #[inline]
 pub fn scale_inplace(buf: &mut [u8], c: u8) {
-    ops::mul_assign::<Gf8>(buf, gf8::Elem(c));
+    ops::mul_assign::<Gf8>(buf, Elem::<Gf8>::from_raw(c));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
 
     /// GF(256) multiply from first principles (Rijndael, 0x11B), independent of
-    /// both `fff` and the kernels under test.
+    /// both `fgf` and the kernels under test.
     fn ref_mul(mut a: u8, mut b: u8) -> u8 {
         let mut p = 0u8;
         for _ in 0..8 {
