@@ -40,18 +40,39 @@ test *ARGS:
         cargo test --all-features "$@"
     fi
 
-# Run the PR validation gate (`all`), or one check (lint, doc, features, examples, coverage, cross, api).
+# Run the PR validation gate (`all`), or one check (lint, deps, doc, features, examples, coverage, cross, api).
 validate CHECK="all":
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{CHECK}}" in
         all)
             just validate lint
+            just validate deps
             just validate doc
             just validate features
             just validate examples
             just validate coverage
             echo "mix-dpc: validated"
+            ;;
+        deps)
+            allowed=$(printf '%s\n' archmage rayon simdispatch fgf butterfly-fft poly-ring polymat gfm structmat fgraph softmetric lattica ratematch order-domain funcfield linear-code key-equation-engine gs-engine fengrao-engine reliability-engine bp-engine lattice-engine lattica-engine sc-engine grs-codec ag-codes contort multiplicity alternant reed-muller streaming-rs mix-dpc ccrlnc raptor-q ldpc ldpc-codec polar polar-codes latticode gldlc | sort -u)
+            tree=$(cargo tree -e normal --all-features --depth 1 --prefix none 2>/dev/null)
+            found=$(echo "${tree}" | awk 'NF {print $1}' | sed 's/^[^a-zA-Z0-9_-]*//' | sort -u)
+            extra=$(comm -23 <(echo "${found}") <(echo "${allowed}"))
+            if [[ -n "${extra}" ]]; then
+                echo "unapproved runtime dependencies (U5):" >&2
+                echo "${extra}" >&2
+                exit 1
+            fi
+            dups=$(cargo tree -e normal --all-features --duplicates)
+            dup_crates=$(echo "${dups}" | awk '/^[a-zA-Z0-9_]/ {print $1}' | sort -u)
+            bad_dups=$(comm -12 <(echo "${dup_crates}") <(echo "${allowed}" | grep -vx 'rayon'))
+            if [[ -n "${bad_dups}" ]]; then
+                echo "duplicate ecosystem/SIMD runtime dependency versions detected (U4):" >&2
+                echo "${dups}" >&2
+                exit 1
+            fi
+            echo "runtime dependency set is within the allowlist"
             ;;
         lint)
             cargo fmt --all --check
@@ -132,10 +153,14 @@ validate CHECK="all":
             ;;
         *)
             printf 'validate: unknown check "%s"\n' "{{CHECK}}" >&2
-            printf 'valid checks: all lint doc features examples coverage cross api\n' >&2
+            printf 'valid checks: all lint deps doc features examples coverage cross api\n' >&2
             exit 2
             ;;
     esac
+
+# Advisory audit of open release-target Issues and PRs before cutting a release (U9).
+release-preflight VERSION BASE="":
+    @scripts/release-preflight.sh "{{VERSION}}" "{{BASE}}"
 
 # Regenerate committed api/surface.txt (run only inside an authorized API change).
 api-update:

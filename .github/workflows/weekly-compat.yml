@@ -1,0 +1,29 @@
+name: Weekly Compatibility
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  fresh-resolution:
+    name: latest compatible dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,cargo-nextest@0.9.148
+      - run: cargo update
+      - run: just validate deps
+      - run: cargo nextest run --no-default-features
+      - run: cargo nextest run --all-features
+      - run: cargo test --doc --all-features
