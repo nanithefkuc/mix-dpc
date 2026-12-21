@@ -31,16 +31,16 @@ lto = "thin"
 codegen-units = 1
 
 [dependencies]
-fgf = { version = "=4.5.0", default-features = false, features = ["alloc"] }
-gfm = { version = "=2.2.3", default-features = false, features = ["alloc"] }
-fgraph = { version = "=0.1.0", default-features = false, features = ["residual"] }
+fgf = { version = "4.5.0", default-features = false, features = ["alloc"] }
+gfm = { version = "2.2.3", default-features = false, features = ["alloc"] }
+fgraph = { version = "0.1.0", default-features = false, features = ["residual"] }
 
 [dev-dependencies]
 wchannel = { git = "https://github.com/nanithefkuc/wchannel", tag = "v0.2.0" }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 # Default features pull in plotters + rayon, which we do not use.
-criterion = { version = "=0.8.2", default-features = false, features = [
+criterion = { version = "0.8", default-features = false, features = [
     "cargo_bench_support",
 ] }
 

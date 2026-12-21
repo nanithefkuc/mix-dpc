@@ -151,4 +151,40 @@ jobs:
         with:
           tool: cargo-public-api@0.52.0
       - uses: extractions/setup-just@v2
+      - run: just validate deps
       - run: just validate api
+
+  minimal-versions:
+    name: direct minimal versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly-2026-09-30 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: minimal-versions
+      - name: verify declared Cargo.toml floors compile
+        run: |
+          set -euo pipefail
+          rm -f Cargo.lock
+          cargo +nightly-2026-09-30 -Z direct-minimal-versions check --lib --no-default-features
+          cargo +nightly-2026-09-30 -Z direct-minimal-versions check --lib --all-features
+
+  release-preflight:
+    name: release preflight (advisory)
+    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: audit release-target Issues and open PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_HEAD_REF#release/}"
+          bash scripts/release-preflight.sh "${version}" "${GITHUB_BASE_REF}"

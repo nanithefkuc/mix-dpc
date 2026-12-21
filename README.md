@@ -42,10 +42,10 @@ mix-dpc = { git = "https://github.com/nanithefkuc/mix-dpc" }
 
 Requires Rust `1.93` or newer (edition `2024`). GF(256) scalar arithmetic and
 runtime-dispatched byte/field kernels come from
-[`fgf`](https://crates.io/crates/fgf) (`=4.5.0`), online sparse peeling and
+[`fgf`](https://crates.io/crates/fgf) (`4.5.0`), online sparse peeling and
 residual bridging from [`fgraph`](https://github.com/nanithefkuc/fgraph)
-(`=0.1.0`), and unified GF(256) sparse-to-dense elimination from
-[`gfm`](https://crates.io/crates/gfm) (`=2.2.3`).
+(`0.1.0`), and unified GF(256) sparse-to-dense elimination from
+[`gfm`](https://crates.io/crates/gfm) (`2.2.3`).
 
 ## Example
 
