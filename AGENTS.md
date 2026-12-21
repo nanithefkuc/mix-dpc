@@ -30,9 +30,9 @@ HARQ). Shared ecosystem rules live in `../AGENTS.md`, `../RULES.md`, and
   - `fgf = "4.5.0"` (`features = ["alloc"]`) — GF(256) (`Gf8`) scalar
     arithmetic and runtime-dispatched byte/field kernels (`add_assign`,
     `mul_add`, `mul_assign`, `mul_add_scatter`).
-  - `gfm = "2.2.3"` (`features = ["alloc"]`) — sparse-to-dense GF(256)
+  - `gfm = "2.3.0"` (`features = ["alloc"]`) — sparse-to-dense GF(256)
     hybrid elimination (`gfm::hybrid::Hybrid`).
-  - `fgraph = "0.1.0"` (`features = ["residual"]`) — online sparse peeling
+  - `fgraph = "0.1.1"` (`features = ["residual"]`) — online sparse peeling
     (`Peeler`), bounded `VariableSet`, deterministic PRNG/neighbor sampling, and
     residual row bridge.
 - Dev-dependencies: `wchannel` (`tag = "v0.2.0"`, noisy channel tests per `U8`)

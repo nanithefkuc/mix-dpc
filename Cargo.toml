@@ -32,8 +32,8 @@ codegen-units = 1
 
 [dependencies]
 fgf = { version = "4.5.0", default-features = false, features = ["alloc"] }
-gfm = { version = "2.2.3", default-features = false, features = ["alloc"] }
-fgraph = { version = "0.1.0", default-features = false, features = ["residual"] }
+gfm = { version = "2.3.0", default-features = false, features = ["alloc"] }
+fgraph = { version = "0.1.1", default-features = false, features = ["residual"] }
 
 [dev-dependencies]
 wchannel = { git = "https://github.com/nanithefkuc/wchannel", tag = "v0.2.0" }

@@ -181,9 +181,9 @@ checksum = "9e5e8f6c15a24b9a3ee5efec809ccd006d3b30e8b3bb63c39af737c7f87daa1d"
 
 [[package]]
 name = "fgf"
-version = "4.5.0"
+version = "4.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec9cd832e5afda810bb6e1329ec849675a30675112b73d66c9adad0ed0615906"
+checksum = "f3e3884400f7113c1f0840868812bbe849378d649d3cb5ee2fc369b4f1095554"
 dependencies = [
  "archmage",
  "simdispatch",
@@ -191,9 +191,9 @@ dependencies = [
 
 [[package]]
 name = "fgraph"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d72b2fca0fea400b8b6f527aa90fc73480585f8e734c629e3757a94602995ef8"
+checksum = "dd14ae59ef91c9936e1dacd2d2ec51520fe2d2319604339eea662e4912dd285a"
 dependencies = [
  "fgf",
  "gfm",
@@ -219,9 +219,9 @@ dependencies = [
 
 [[package]]
 name = "gfm"
-version = "2.2.3"
+version = "2.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8e886cb1341665a31e3e767f8611da9f4c166e3e57e41ca954c93c3f13bb163"
+checksum = "764ff6344e90161172f29d4f25e9df7799f323d9f52b611ed6578aeba87b8632"
 dependencies = [
  "fgf",
 ]

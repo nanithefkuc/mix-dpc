@@ -19,7 +19,8 @@ use fgraph::peel::VariableSet;
 use fgraph::residual::ResidualScratch;
 use fgraph::weight::Unit;
 use fgraph::{GraphError, VarId};
-use gfm::hybrid::Hybrid;
+use gfm::dense::Matrix;
+use gfm::hybrid::{Hybrid, SparseEquation, SparseEquationSource};
 
 use crate::error::{ConfigError, IngestError, IngestOutcome};
 use crate::internals::hdpc::{HdpcEncoder, HdpcRowStore, check_hdpc, min_gen_retain};
@@ -262,6 +263,24 @@ impl fmt::Debug for Encoder {
     }
 }
 
+/// Retained `gfm::hybrid::Hybrid` solver and reusable output buffers for the
+/// current missing-column set.
+///
+/// Invalidated whenever the missing-column set changes, a horizon retires, or
+/// the decoder resets/fails; while valid, newly arrived LDPC and HDPC rows are
+/// appended incrementally and solved via [`Hybrid::resolve_into`].
+struct SolverCache {
+    solver: Hybrid<Gf8>,
+    values: Matrix<Gf8>,
+    determined: Vec<bool>,
+    /// Number of LDPC rows from `ResidualView` already pushed into `solver`.
+    pushed_ldpc_rows: usize,
+    /// Sorted `(gen_id, r)` keys of HDPC rows already pushed into `solver`.
+    pushed_hdpc: Vec<(u64, usize)>,
+    /// Scratch buffer for merging `pushed_hdpc` with newly eligible rows.
+    next_hdpc: Vec<(u64, usize)>,
+}
+
 /// Receiver: peels, then runs the unified residual solve to a fixpoint.
 pub struct Decoder {
     ldpc: LdpcDecoder,
@@ -283,6 +302,8 @@ pub struct Decoder {
     recovered: Vec<u64>,
     /// Reusable sparse residual snapshot scratch.
     residual_scratch: ResidualScratch<Unit>,
+    /// Retained hybrid solver for incremental solves across a fixed column set.
+    solver_cache: Option<SolverCache>,
     /// Reused column-ordinal buffer for forwarding an eligible HDPC row.
     hdpc_support: Vec<u32>,
     /// Reused GF(256) coefficient buffer for forwarding an eligible HDPC row.
@@ -346,6 +367,7 @@ impl Decoder {
             undetermined: Vec::new(),
             recovered: Vec::new(),
             residual_scratch: ResidualScratch::new(),
+            solver_cache: None,
             hdpc_support: Vec::new(),
             hdpc_coeffs: Vec::new(),
             feedback_scratch: Vec::new(),
@@ -378,6 +400,7 @@ impl Decoder {
     #[inline]
     pub(crate) fn latch_failure(&mut self) {
         self.failed = true;
+        self.solver_cache = None;
         self.recovered.clear();
         self.undetermined.clear();
         self.deficiency = 0;
@@ -394,6 +417,7 @@ impl Decoder {
         self.low = 0;
         self.high = 0;
         self.missing = VariableSet::new(self.aligned_vars);
+        self.solver_cache = None;
         self.deficiency = 0;
         self.undetermined.clear();
         self.recovered.clear();
@@ -499,8 +523,8 @@ impl Decoder {
         if self.failed {
             return Err(IngestError::DecoderFailed);
         }
-        let outcome = match self.ldpc.push_repair(header, data) {
-            Ok(outcome) => outcome,
+        let (outcome, added_check) = match self.ldpc.push_repair_status(header, data) {
+            Ok(res) => res,
             Err(IngestError::Inconsistent) => {
                 self.latch_failure();
                 return Err(IngestError::Inconsistent);
@@ -513,8 +537,10 @@ impl Decoder {
         if header.window_span > 0 {
             let end = header.window_base + u64::from(header.window_span);
             self.note_upto(end)?;
-            self.dirty = true;
-            self.resolve()?;
+            if added_check {
+                self.dirty = true;
+                self.resolve()?;
+            }
         }
         Ok(IngestOutcome::Accepted)
     }
@@ -774,6 +800,7 @@ impl Decoder {
         self.ldpc.retire_below(horizon)?;
         self.hdpc.retire_below(horizon);
         self.missing.retire_below(VarId::new(horizon));
+        self.solver_cache = None;
         self.undetermined.retain(|&i| i >= horizon);
         if self.recovered.len() > RECOVERED_SOFT_CAP {
             self.recovered.retain(|&i| i >= horizon);
@@ -828,6 +855,7 @@ impl Decoder {
     /// Extend the known-existence horizon to `upto` (exclusive), recording any
     /// not-yet-received indices as missing.
     fn note_upto(&mut self, upto: u64) -> Result<(), IngestError> {
+        let mut inserted = false;
         while self.high < upto {
             let j = self.high;
             if j >= self.low && !self.ldpc.is_known(j) {
@@ -837,8 +865,12 @@ impl Decoder {
                 // `note_upto` is monotone in `j`, so this stays sorted.
                 self.undetermined.push(j);
                 self.deficiency += 1;
+                inserted = true;
             }
             self.high += 1;
+        }
+        if inserted {
+            self.solver_cache = None;
         }
         Ok(())
     }
@@ -852,6 +884,7 @@ impl Decoder {
             self.undetermined.remove(pos);
         }
         self.deficiency = self.deficiency.saturating_sub(1);
+        self.solver_cache = None;
         self.dirty = true;
     }
 
@@ -904,7 +937,7 @@ impl Decoder {
                 return Ok(());
             }
 
-            let mut solver = {
+            let mut cache = {
                 let view = self
                     .ldpc
                     .residual_into(&mut self.residual_scratch, &self.missing)
@@ -917,9 +950,70 @@ impl Decoder {
                         limit: u32::MAX as usize,
                     });
                 }
-                let mut solver = Hybrid::<Gf8>::new(cols, self.cfg.symbol_len);
-                solver.extend_equations(&view);
+
+                let mut cache = match self.solver_cache.take() {
+                    Some(existing) if view.row_count() >= existing.pushed_ldpc_rows => existing,
+                    _ => {
+                        let values =
+                            Matrix::<Gf8>::zeros(cols, self.cfg.symbol_len).map_err(|_| {
+                                IngestError::LiveSpanExceeded {
+                                    index: self.high.saturating_sub(1),
+                                    required: cols as u64,
+                                    limit: u32::MAX as usize,
+                                }
+                            })?;
+                        let mut solver = Hybrid::<Gf8>::new(cols, self.cfg.symbol_len);
+                        solver.reserve(view.row_count().saturating_add(self.hdpc.active_len()));
+                        SolverCache {
+                            solver,
+                            values,
+                            determined: alloc::vec![false; cols],
+                            pushed_ldpc_rows: 0,
+                            pushed_hdpc: Vec::new(),
+                            next_hdpc: Vec::new(),
+                        }
+                    }
+                };
+
+                let skip = cache.pushed_ldpc_rows;
+                let total_ldpc = view.row_count();
+                if total_ldpc > skip {
+                    let mut row_idx = 0usize;
+                    view.for_each_equation(&mut |eq: SparseEquation<'_, Gf8>| {
+                        if row_idx >= skip {
+                            if let SparseEquation::Binary { support, rhs } = eq {
+                                cache.solver.push_binary_row(support, rhs);
+                            } else {
+                                debug_assert!(false, "LDPC residual view must yield binary rows");
+                            }
+                        }
+                        row_idx += 1;
+                    });
+                    cache.pushed_ldpc_rows = total_ldpc;
+                }
+
+                let mut pushed_pos = 0usize;
+                cache.next_hdpc.clear();
                 for hr in self.hdpc.eligible_rows(self.low, self.high) {
+                    let key = (hr.gen_id, hr.r);
+                    let already_pushed = if pushed_pos < cache.pushed_hdpc.len() {
+                        debug_assert!(
+                            key <= cache.pushed_hdpc[pushed_pos],
+                            "eligible HDPC row disappeared while solver cache remained valid"
+                        );
+                        if cache.pushed_hdpc[pushed_pos] == key {
+                            pushed_pos += 1;
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    cache.next_hdpc.push(key);
+                    if already_pushed {
+                        continue;
+                    }
                     self.hdpc_support.clear();
                     self.hdpc_coeffs.clear();
                     for (idx, coeff) in hr.terms() {
@@ -937,16 +1031,29 @@ impl Decoder {
                         self.hdpc_support.push(ord);
                         self.hdpc_coeffs.push(coeff);
                     }
-                    solver.push_deferred_field_row(&self.hdpc_support, &self.hdpc_coeffs, hr.rhs);
+                    cache.solver.push_deferred_field_row(
+                        &self.hdpc_support,
+                        &self.hdpc_coeffs,
+                        hr.rhs,
+                    );
                 }
-                solver
+                debug_assert_eq!(
+                    pushed_pos,
+                    cache.pushed_hdpc.len(),
+                    "eligible HDPC rows must remain present while solver cache is valid"
+                );
+                core::mem::swap(&mut cache.pushed_hdpc, &mut cache.next_hdpc);
+                cache
             };
 
-            let solution = solver.solve().map_err(|_| IngestError::Inconsistent)?;
+            let rank = cache
+                .solver
+                .resolve_into(&mut cache.values, &mut cache.determined)
+                .map_err(|_| IngestError::Inconsistent)?;
             let cols = self.residual_scratch.column_count();
             let mut determined_count = 0usize;
-            for col in 0..cols {
-                if solution.is_determined(col) {
+            for (col, &is_det) in cache.determined.iter().enumerate() {
+                if is_det {
                     let var = self.residual_scratch.columns()[col];
                     let removed = self.missing.remove(var);
                     debug_assert!(removed, "determined residual column missing from set");
@@ -955,7 +1062,7 @@ impl Decoder {
                 }
             }
             if determined_count == 0 {
-                self.deficiency = cols - solution.rank();
+                self.deficiency = cols - rank;
                 self.undetermined.clear();
                 self.undetermined.extend(
                     self.residual_scratch
@@ -964,11 +1071,12 @@ impl Decoder {
                         .copied()
                         .map(VarId::get),
                 );
+                self.solver_cache = Some(cache);
                 return Ok(());
             }
 
             self.ldpc
-                .learn_determined(&self.residual_scratch, &solution)
+                .learn_determined_from(&self.residual_scratch, &cache.values, &cache.determined)
                 .map_err(|err| map_graph_error(err, self.high))?;
 
             self.feedback_scratch.clear();
@@ -977,7 +1085,7 @@ impl Decoder {
                 let in_determined = self
                     .residual_scratch
                     .ordinal(VarId::new(idx))
-                    .is_some_and(|col| solution.is_determined(col as usize));
+                    .is_some_and(|col| cache.determined[col as usize]);
                 debug_assert!(
                     in_determined,
                     "peeler feedback peeled coordinate {idx} outside Hybrid determined set"
@@ -1077,5 +1185,93 @@ mod tests {
             map_graph_error(GraphError::ZeroSymbolLen, 0),
             IngestError::DecoderFailed
         );
+    }
+
+    #[test]
+    fn solver_cache_handles_incremental_ldpc_and_hdpc_and_invalidation() {
+        use super::{Config, Decoder, Encoder};
+        use crate::IngestOutcome;
+        use crate::packet::HdpcHeader;
+        use alloc::vec;
+        use alloc::vec::Vec;
+
+        let cfg = Config {
+            symbol_len: 16,
+            window: 8,
+            dc: 2,
+            gen_k: 8,
+            stride: 8,
+            m: 4,
+            gen_retain: 2,
+        };
+        let mut enc = Encoder::new(cfg).unwrap();
+        let sources: Vec<Vec<u8>> = (0..8u8)
+            .map(|i| (0..16u8).map(|b| i.wrapping_mul(31) ^ b).collect())
+            .collect();
+        let mut ldpc = Vec::new();
+        for s in &sources {
+            enc.push_source(s);
+            let mut r = vec![0u8; 16];
+            let h = enc.emit_ldpc_repair(&mut r);
+            ldpc.push((h, r));
+        }
+        let completed = enc.take_completed_generations();
+        assert_eq!(completed, [0]);
+
+        // Drop 4 symbols so missing = {2, 3, 4, 5} stays fixed while repairs trickle in.
+        let mut dec = Decoder::new(cfg).unwrap();
+        for i in [0usize, 1, 6, 7] {
+            assert_eq!(
+                dec.try_ingest_source(i as u64, &sources[i]),
+                Ok(IngestOutcome::Accepted)
+            );
+        }
+        // Push one HDPC repair first so missing={2,3,4,5} enters SolverCache.
+        let h0 = HdpcHeader {
+            gen_id: 0,
+            repair_local: 0,
+        };
+        assert_eq!(
+            dec.try_ingest_hdpc_repair(h0, enc.hdpc_repair(0, 0).unwrap()),
+            Ok(IngestOutcome::Accepted)
+        );
+        assert!(dec.solver_cache.is_some());
+        assert_eq!(dec.try_residual_deficiency(), Ok(3));
+
+        // Force resolve_now with zero new equations (exercises pure cache hit).
+        dec.resolve_now();
+        assert!(dec.solver_cache.is_some());
+        assert_eq!(dec.try_residual_deficiency(), Ok(3));
+
+        // Trickle LDPC repairs across the same missing column set.
+        for (h, r) in &ldpc {
+            if dec.is_known(2) && dec.is_known(3) && dec.is_known(4) && dec.is_known(5) {
+                break;
+            }
+            assert_eq!(
+                dec.try_ingest_ldpc_repair(*h, r),
+                Ok(IngestOutcome::Accepted)
+            );
+        }
+
+        // Feed remaining HDPC repairs until fully resolved.
+        for j in 1..cfg.m {
+            if dec.try_residual_deficiency().unwrap() == 0 {
+                break;
+            }
+            let h = HdpcHeader {
+                gen_id: 0,
+                repair_local: j as u16,
+            };
+            assert_eq!(
+                dec.try_ingest_hdpc_repair(h, enc.hdpc_repair(0, j).unwrap()),
+                Ok(IngestOutcome::Accepted)
+            );
+        }
+        assert_eq!(dec.try_residual_deficiency(), Ok(0));
+        assert!(dec.solver_cache.is_none());
+        for (i, s) in sources.iter().enumerate() {
+            assert_eq!(dec.get(i as u64), Some(s.as_slice()));
+        }
     }
 }
