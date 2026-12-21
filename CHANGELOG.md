@@ -6,21 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-### Changed
-
-- Raised runtime SemVer caret floors to `fgf = "4.5.0"`, `gfm = "2.3.0"`, and
-  `fgraph = "0.1.1"` (`#3`).
-- Cached `verified_zero` on spent HDPC rows and replaced the primary
-  `BTreeMap` in `HdpcRowStore` with a bounded circular ring store (retaining
-  an overflow map solely for sparse out-of-window generation IDs) (`#3`).
-- Skipped `Decoder::resolve` on all-known LDPC repairs that add no unresolved
-  checks, fused output zeroing into the first neighbor copy in
-  `LdpcEncoder::emit_repair`, and retained `gfm::hybrid::Hybrid` with reusable
-  output buffers across incremental residual solves (`#3`).
-- Moved `Decoder` construction and teardown out of the timed `replay` region in
-  `benches/codec.rs` (`#3`).
-
-## [0.2.0] - Unreleased
+## [0.2.0] - 2026-12-21
 
 ### Added
 
@@ -38,6 +24,17 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Raised runtime SemVer caret floors to `fgf = "4.5.0"`, `gfm = "2.3.0"`, and
+  `fgraph = "0.1.1"` (`#3`).
+- Cached `verified_zero` on spent HDPC rows and replaced the primary
+  `BTreeMap` in `HdpcRowStore` with a bounded circular ring store (retaining
+  an overflow map solely for sparse out-of-window generation IDs) (`#3`).
+- Skipped `Decoder::resolve` on all-known LDPC repairs that add no unresolved
+  checks, fused output zeroing into the first neighbor copy in
+  `LdpcEncoder::emit_repair`, and retained `gfm::hybrid::Hybrid` with reusable
+  output buffers across incremental residual solves (`#3`).
+- Moved `Decoder` construction and teardown out of the timed `replay` region in
+  `benches/codec.rs` (`#3`).
 - Migrated GF(256) scalar arithmetic and payload kernels from `fff` to
   `fgf = "=4.5.0"`, sparse LDPC peeling and variable-set tracking to
   `fgraph = "=0.1.0"` (`residual`), and unified dense/hybrid residual
