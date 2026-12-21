@@ -17,6 +17,7 @@ use fgraph::peel::{Peeler, PoolConfig, VariableSet, VariableState};
 use fgraph::residual::{ResidualScratch, ResidualView};
 use fgraph::weight::{Bits, Payload, Unit};
 use fgraph::{CheckId, GraphError, VarId};
+use gfm::dense::Matrix;
 use gfm::hybrid::Solution;
 
 use super::{MAX_DC, RepairHeader};
@@ -231,6 +232,7 @@ impl LdpcDecoder {
 
     /// Feed uniquely determined columns from a residual `solution` back into
     /// the peeler, driving any resulting peel cascade.
+    #[cfg_attr(not(feature = "internals"), allow(dead_code))]
     pub fn learn_determined(
         &mut self,
         scratch: &ResidualScratch<Unit>,
@@ -239,6 +241,25 @@ impl LdpcDecoder {
         let learned = fgraph::residual::learn_determined(&mut self.peeler, scratch, solution)?;
         for (col, &var) in scratch.columns().iter().enumerate() {
             if solution.is_determined(col) {
+                self.high = self.high.max(var.get().saturating_add(1));
+            }
+        }
+        Ok(learned)
+    }
+
+    /// Feed uniquely determined columns from a reusable `(values, determined)`
+    /// pair produced by `Hybrid::solve_into` / `Hybrid::resolve_into` back into
+    /// the peeler, driving any resulting peel cascade.
+    pub(crate) fn learn_determined_from(
+        &mut self,
+        scratch: &ResidualScratch<Unit>,
+        values: &Matrix<Gf8>,
+        determined: &[bool],
+    ) -> Result<usize, GraphError> {
+        let learned =
+            fgraph::residual::learn_determined_from(&mut self.peeler, scratch, values, determined)?;
+        for (&var, &is_det) in scratch.columns().iter().zip(determined) {
+            if is_det {
                 self.high = self.high.max(var.get().saturating_add(1));
             }
         }
@@ -310,11 +331,24 @@ impl LdpcDecoder {
     }
 
     /// Ingest a received LDPC repair symbol and its wire header.
+    #[cfg_attr(not(feature = "internals"), allow(dead_code))]
     pub fn push_repair(
         &mut self,
         header: RepairHeader,
         data: &[u8],
     ) -> Result<IngestOutcome, IngestError> {
+        self.push_repair_status(header, data)
+            .map(|(outcome, _)| outcome)
+    }
+
+    /// Ingest a received LDPC repair symbol, also reporting whether a new
+    /// unresolved check row was actually pushed into the peeler (`true`) or the
+    /// repair was duplicate, retired, empty-span, or already all-known (`false`).
+    pub(crate) fn push_repair_status(
+        &mut self,
+        header: RepairHeader,
+        data: &[u8],
+    ) -> Result<(IngestOutcome, bool), IngestError> {
         assert_eq!(
             data.len(),
             self.symbol_len,
@@ -339,12 +373,12 @@ impl LdpcDecoder {
             .wire_records
             .binary_search_by_key(&header.repair_index, |rec| rec.repair_index)
         {
-            Ok(_) => return Ok(IngestOutcome::Duplicate),
+            Ok(_) => return Ok((IngestOutcome::Duplicate, false)),
             Err(pos) => pos,
         };
 
         if header.window_base < self.low {
-            return Ok(IngestOutcome::Retired);
+            return Ok((IngestOutcome::Retired, false));
         }
 
         self.check_wire_span(header.repair_index)?;
@@ -360,7 +394,7 @@ impl LdpcDecoder {
                     window_base: header.window_base,
                 },
             );
-            return Ok(IngestOutcome::Accepted);
+            return Ok((IngestOutcome::Accepted, false));
         }
 
         let prospective_high = self.check_var_span(window_end - 1, window_end)?;
@@ -404,7 +438,7 @@ impl LdpcDecoder {
                 },
             );
             self.high = prospective_high;
-            return Ok(IngestOutcome::Accepted);
+            return Ok((IngestOutcome::Accepted, false));
         }
 
         let local_id = self.next_local_check;
@@ -449,7 +483,7 @@ impl LdpcDecoder {
             },
         );
         self.high = prospective_high;
-        Ok(IngestOutcome::Accepted)
+        Ok((IngestOutcome::Accepted, true))
     }
 
     /// Reclaim all state below `horizon`: known variables, check rows whose
@@ -647,6 +681,87 @@ mod tests {
         assert_eq!(
             map_graph_error(GraphError::ZeroSymbolLen, 99),
             IngestError::InvalidHeader
+        );
+    }
+
+    #[test]
+    fn push_repair_status_distinguishes_all_known_from_unresolved() {
+        use super::{LdpcDecoder, RepairHeader};
+        use crate::codec::ReceiverLimits;
+        use crate::error::{IngestError, IngestOutcome};
+        use crate::internals::ldpc::LdpcEncoder;
+        use alloc::vec;
+
+        let symbol_len = 16;
+        let mut enc = LdpcEncoder::new(symbol_len, 8, 2).unwrap();
+        let limits = ReceiverLimits {
+            max_live_vars: 32,
+            max_repair_span: 32,
+            max_pending_checks: 32,
+            pool_capacity: Some(4),
+        };
+        let mut dec = LdpcDecoder::new(symbol_len, 8, 2, limits).unwrap();
+
+        let mut empty_payload = vec![0u8; symbol_len];
+        let h_empty = enc.emit_repair(&mut empty_payload);
+        assert_eq!(
+            dec.push_repair_status(h_empty, &empty_payload),
+            Ok((IngestOutcome::Accepted, false))
+        );
+        assert_eq!(
+            dec.push_repair_status(h_empty, &empty_payload),
+            Ok((IngestOutcome::Duplicate, false))
+        );
+
+        let s0 = vec![0x11u8; symbol_len];
+        let s1 = vec![0x22u8; symbol_len];
+        enc.push_source(&s0);
+        enc.push_source(&s1);
+        let mut r_known = vec![0u8; symbol_len];
+        let h_known = enc.emit_repair(&mut r_known);
+        assert_eq!(dec.push_source(0, &s0), Ok(IngestOutcome::Accepted));
+        assert_eq!(dec.push_source(1, &s1), Ok(IngestOutcome::Accepted));
+        assert_eq!(
+            dec.push_repair_status(h_known, &r_known),
+            Ok((IngestOutcome::Accepted, false))
+        );
+        assert_eq!(dec.pending_repairs(), 0);
+
+        let s2 = vec![0x33u8; symbol_len];
+        let s3 = vec![0x44u8; symbol_len];
+        enc.push_source(&s2);
+        enc.push_source(&s3);
+        let mut r_open = vec![0u8; symbol_len];
+        let h_open = enc.emit_repair(&mut r_open);
+        assert_eq!(
+            dec.push_repair_status(h_open, &r_open),
+            Ok((IngestOutcome::Accepted, true))
+        );
+        assert_eq!(dec.pending_repairs(), 1);
+
+        let h_retired = RepairHeader {
+            repair_index: 99,
+            window_base: 0,
+            window_span: 2,
+        };
+        dec.retire_below(2).unwrap();
+        assert_eq!(
+            dec.push_repair_status(h_retired, &r_known),
+            Ok((IngestOutcome::Retired, false))
+        );
+
+        let mut bad = r_known;
+        bad[0] ^= 0xff;
+        let h_bad = RepairHeader {
+            repair_index: 100,
+            window_base: 2,
+            window_span: 2,
+        };
+        dec.push_source(2, &s2).unwrap();
+        dec.push_source(3, &s3).unwrap();
+        assert_eq!(
+            dec.push_repair_status(h_bad, &bad),
+            Err(IngestError::Inconsistent)
         );
     }
 }

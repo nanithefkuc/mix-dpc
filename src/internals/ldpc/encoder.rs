@@ -68,9 +68,8 @@ impl LdpcEncoder {
         let repair_index = self.next_repair;
         self.next_repair += 1;
 
-        out.fill(0);
-
         if span == 0 {
+            out.fill(0);
             return RepairHeader {
                 repair_index,
                 window_base: base,
@@ -85,11 +84,17 @@ impl LdpcEncoder {
             generator.neighbors(CheckId::new(repair_index), &mut self.neighbors)
         }) {
             Ok(()) => {
-                for &var in self.neighbors.support() {
-                    xor_into(out, self.window.slot(var.get()));
+                if let Some((&first, rest)) = self.neighbors.support().split_first() {
+                    out.copy_from_slice(self.window.slot(first.get()));
+                    for &var in rest {
+                        xor_into(out, self.window.slot(var.get()));
+                    }
+                } else {
+                    out.fill(0);
                 }
             }
             Err(_) => {
+                out.fill(0);
                 debug_assert!(false, "valid non-empty window must generate neighbors");
             }
         }

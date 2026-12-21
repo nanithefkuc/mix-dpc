@@ -17,7 +17,7 @@
 
 #[cfg(feature = "internals")]
 use criterion::BenchmarkId;
-use criterion::{Criterion, Throughput, criterion_group, criterion_main};
+use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use std::hint::black_box;
 
 #[cfg(feature = "internals")]
@@ -260,10 +260,9 @@ fn encode_stream() -> Encoded {
     }
 }
 
-/// Replay the stream into a fresh decoder, dropping sources for which `lost`
-/// holds. Returns the number of ingest calls made, so throughput is per-ingest.
-fn replay(e: &Encoded, lost: impl Fn(u64) -> bool) -> u64 {
-    let mut dec = Decoder::new(e.cfg).unwrap();
+/// Replay the stream into `dec`, dropping sources for which `lost` holds.
+/// Returns the number of ingest calls made, so throughput is per-ingest.
+fn replay(dec: &mut Decoder, e: &Encoded, lost: impl Fn(u64) -> bool) -> u64 {
     let mut ingests = 0u64;
     let mut ldpc = e.ldpc.iter().peekable();
     let mut hdpc = e.hdpc.iter().peekable();
@@ -304,18 +303,30 @@ fn bench_stream(c: &mut Criterion) {
     g.sample_size(20);
 
     // Clean path: systematic symbols pass straight through, no solve.
-    let n_clean = replay(&e, |_| false);
+    let mut probe = Decoder::new(e.cfg).unwrap();
+    let n_clean = replay(&mut probe, &e, |_| false);
     g.throughput(Throughput::Elements(n_clean));
     g.bench_function("ingest/clean", |b| {
-        b.iter(|| black_box(replay(&e, |_| false)))
+        b.iter_batched_ref(
+            || Decoder::new(e.cfg).unwrap(),
+            |dec| black_box(replay(dec, &e, |_| false)),
+            BatchSize::PerIteration,
+        )
     });
 
     // Burst path: a 12-symbol burst every 512 symbols (~2.3% loss), which stalls
     // peeling and forces the dense residual solve.
     let burst = |i: u64| (100..112).contains(&(i % 512));
-    let n_burst = replay(&e, burst);
+    probe.reset();
+    let n_burst = replay(&mut probe, &e, burst);
     g.throughput(Throughput::Elements(n_burst));
-    g.bench_function("ingest/burst", |b| b.iter(|| black_box(replay(&e, burst))));
+    g.bench_function("ingest/burst", |b| {
+        b.iter_batched_ref(
+            || Decoder::new(e.cfg).unwrap(),
+            |dec| black_box(replay(dec, &e, burst)),
+            BatchSize::PerIteration,
+        )
+    });
 
     g.finish();
 }
