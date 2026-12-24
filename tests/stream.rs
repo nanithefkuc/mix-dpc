@@ -574,3 +574,148 @@ fn wchannel_causal_gilbert_elliott_with_jitter_and_duplicates() {
         );
     }
 }
+
+/// Interactive prescribed-plan pilot exercising `wchannel::packet::DeliveryQueue::submit_plan`:
+/// prescribes a 5-symbol burst drop in generation 1 (hitting exact `m = 5` HDPC capacity with
+/// 1 proactive + 4 HARQ NACK repairs) plus a delayed duplicate copy while routing interactive
+/// HARQ NACK repairs through the same causal queue without perturbing stochastic link evolution.
+#[test]
+fn wchannel_submit_plan_prescribed_burst_harq_recovery() {
+    use mix_dpc::IngestOutcome;
+    use std::collections::BTreeMap;
+    use wchannel::packet::{CopyPlan, DeliveryParams, DeliveryQueue, LossModel};
+    use wchannel::rng::Seed;
+
+    enum WirePacket {
+        Source(u64, Vec<u8>, u64),
+        Hdpc(HdpcHeader, Vec<u8>),
+    }
+
+    let n = 96usize;
+    let owd = 10u64;
+    let scfg = StreamConfig {
+        mix: MIX,
+        ttl_ticks: 400,
+        rtt_ticks: 30,
+    };
+    let policy = SenderPolicy {
+        ldpc_period: 0,
+        proactive_hdpc: 1,
+    };
+
+    let mut tx = StreamSender::new(MIX, policy).unwrap();
+    let mut rx = StreamReceiver::new(scfg).unwrap();
+    let mut queue: DeliveryQueue<WirePacket> = DeliveryQueue::new(
+        Seed::new(0xD1C0_50B1).stream(0),
+        DeliveryParams {
+            loss: LossModel::None,
+            base_delay: owd as f64,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let mut rng = Seed::new(0xD1C0_50B2)
+        .stream(0)
+        .rng(wchannel::rng::Domain::Source);
+    let mut orig_sources = Vec::with_capacity(n);
+    let burst = [40u64, 41, 42, 43, 44];
+
+    for i in 0..n {
+        let mut s = vec![0u8; MIX.symbol_len];
+        rng.fill_bytes(&mut s);
+        let send_tick = (i as u64) * INT;
+        let send_time = send_tick as f64;
+        let idx = tx.push_source(&s);
+        orig_sources.push(s.clone());
+        if burst.contains(&idx) {
+            queue
+                .submit_plan(
+                    WirePacket::Source(idx, s, send_tick),
+                    send_time,
+                    &[CopyPlan::dropped(0)],
+                )
+                .unwrap();
+        } else if idx == 35 {
+            let p0 = CopyPlan::delivered(0, send_time, owd as f64).unwrap();
+            let p1 = CopyPlan::delivered(1, send_time, (owd + 25) as f64).unwrap();
+            queue
+                .submit_plan(WirePacket::Source(idx, s, send_tick), send_time, &[p0, p1])
+                .unwrap();
+        } else {
+            queue
+                .submit(WirePacket::Source(idx, s, send_tick), send_time)
+                .unwrap();
+        }
+        tx.emit_pending(|em, payload| {
+            if let Emission::Hdpc(h) = em {
+                queue
+                    .submit(WirePacket::Hdpc(h, payload.to_vec()), send_time)
+                    .unwrap();
+            }
+        });
+    }
+
+    let mut recovered = std::collections::BTreeSet::new();
+    let mut seen_dup = false;
+    let mut last_nack: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut nacks = Vec::new();
+    let mut abandoned = Vec::new();
+
+    for tick in 0..=(n as u64 * INT + 300) {
+        queue
+            .release_through(tick as f64, |arr| {
+                let outcome = match arr.payload.as_ref() {
+                    WirePacket::Source(idx, bytes, sent) => {
+                        rx.try_ingest_source(*idx, bytes, *sent)
+                    }
+                    WirePacket::Hdpc(h, bytes) => rx.try_ingest_hdpc_repair(*h, bytes),
+                }
+                .expect("causal network packets never fail preflight");
+                if outcome == IngestOutcome::Duplicate {
+                    seen_dup = true;
+                }
+            })
+            .unwrap();
+        let newly_recovered: Vec<u64> = rx.drain_recovered().collect();
+        for idx in newly_recovered {
+            assert_eq!(rx.get(idx), Some(orig_sources[idx as usize].as_slice()));
+            recovered.insert(idx);
+        }
+        nacks.clear();
+        rx.nacks_into(tick, &mut nacks);
+        for &req in &nacks {
+            let due = last_nack
+                .get(&req.gen_id)
+                .is_none_or(|&prev| tick.saturating_sub(prev) >= scfg.rtt_ticks);
+            if due {
+                last_nack.insert(req.gen_id, tick);
+                let reply_send = (tick + owd) as f64;
+                tx.serve_nack(req, |em, payload| {
+                    if let Emission::Hdpc(h) = em {
+                        queue
+                            .submit(WirePacket::Hdpc(h, payload.to_vec()), reply_send)
+                            .unwrap();
+                    }
+                });
+            }
+        }
+        abandoned.clear();
+        rx.advance_into(tick, &mut abandoned);
+        assert!(
+            abandoned.is_empty(),
+            "prescribed burst must fully recover via HARQ"
+        );
+    }
+
+    assert!(
+        seen_dup,
+        "prescribed delayed duplicate must trigger Duplicate"
+    );
+    for &idx in &burst {
+        assert!(
+            recovered.contains(&idx),
+            "burst index {idx} must be recovered cleanly"
+        );
+    }
+}

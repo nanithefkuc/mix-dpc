@@ -522,8 +522,8 @@ dependencies = [
 
 [[package]]
 name = "wchannel"
-version = "0.2.0"
-source = "git+https://github.com/nanithefkuc/wchannel?tag=v0.2.0#b4341ffc90fa282fad5567507e909dcb68166585"
+version = "0.2.1"
+source = "git+https://github.com/nanithefkuc/wchannel?tag=v0.2.1#205c04a36c0c7d3fb4af01ffeeb212c9b6323e69"
 dependencies = [
  "rand",
  "rand_chacha",

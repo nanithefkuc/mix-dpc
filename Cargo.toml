@@ -36,7 +36,7 @@ gfm = { version = "2.3.0", default-features = false, features = ["alloc"] }
 fgraph = { version = "0.1.1", default-features = false, features = ["residual"] }
 
 [dev-dependencies]
-wchannel = { git = "https://github.com/nanithefkuc/wchannel", tag = "v0.2.0" }
+wchannel = { git = "https://github.com/nanithefkuc/wchannel", tag = "v0.2.1" }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 # Default features pull in plotters + rayon, which we do not use.

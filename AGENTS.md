@@ -35,7 +35,7 @@ HARQ). Shared ecosystem rules live in `../AGENTS.md`, `../RULES.md`, and
   - `fgraph = "0.1.1"` (`features = ["residual"]`) — online sparse peeling
     (`Peeler`), bounded `VariableSet`, deterministic PRNG/neighbor sampling, and
     residual row bridge.
-- Dev-dependencies: `wchannel` (`tag = "v0.2.0"`, noisy channel tests per `U8`)
+- Dev-dependencies: `wchannel` (`tag = "v0.2.1"`, noisy channel tests per `U8`)
   and `criterion = "0.8"` (non-wasm benchmarks).
 - **Explicit exclusions (`U5`, `X4`):** NO `structmat`, NO soft-decision
   dependencies (`softmetric`, `bp-engine`, `sc-engine`, `ratematch`), NO runtime
